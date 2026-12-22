@@ -146,6 +146,61 @@ test('redact finds credentials in nested JSON, escaped quotes and auth headers, 
   }
 });
 
+test('redact finds prefixed names, headers, URLs, key files and vendor tokens', () => {
+  const nested = value => JSON.stringify(JSON.stringify(value));
+  const secret = 'zz9SECRET';
+  const names = ['access_token', 'refresh_token', 'accessToken', 'client_secret', 'x-api-key', 'db_password',
+    'DEEPSEEK_API_KEY', 'aws_secret_access_key', 'private_key', 'passphrase', 'proxy-authorization', 'set-cookie'];
+  for (const name of names) {
+    for (const input of [JSON.stringify({ [name]: secret, next: 'visible' }), nested({ [name]: secret, next: 'visible' }),
+      name + '=' + secret + '\nvisible', "{ '" + name + "': '" + secret + "', next: 'visible' }"]) {
+      const out = redact(input);
+      assert.ok(!out.includes(secret), `${input} -> ${out}`);
+      assert.ok(out.includes(name) && out.includes('visible'), `${input} -> ${out}`);
+      assert.equal(redact(out), out, 'a second pass changes nothing');
+    }
+    assert.deepEqual(redact({ [name]: secret, next: 'visible' }), { [name]: '[redacted]', next: 'visible' });
+  }
+  const pem = '-----BEGIN RSA PRIVATE KEY-----\n' + secret + '\n-----END RSA PRIVATE KEY-----';
+  const cases = [
+    ['postgres://admin:' + secret + '@db.local:5432/app', ['admin', secret], ['postgres://', '@db.local:5432/app']],
+    ['Cookie: theme=dark; sid=' + secret + '; last=' + secret + '\nHost: visible', [secret, 'dark'], ['Host: visible']],
+    ['Authorization: token ' + secret + '\nvisible', [secret], ['visible']],
+    ['Authorization: Digest username="me", response="' + secret + '"\nvisible', [secret], ['visible']],
+    ["'set-cookie': [ 'a=1; Path=/', 'sid=" + secret + "' ], next: 'visible'", [secret], ['visible']],
+    [JSON.stringify({ token: { value: 'a}' + secret }, next: 'visible' }, null, 2), [secret], ['visible']],
+    [nested({ token: { value: 'a}' + secret }, next: 'visible' }), [secret], ['visible']],
+    ['key ' + pem + ' visible', [secret], ['visible']],
+    ['cut -----BEGIN PRIVATE KEY-----\n' + secret, [secret], ['cut']],
+    ['sk-' + 'a1'.repeat(5) + ' visible', ['a1a1'], ['visible']],
+    ...['ghp_', 'gho_', 'github_pat_', 'glpat-', 'xoxb-', 'npm_'].map(prefix =>
+      ['push ' + prefix + 'a1'.repeat(18) + ' visible', ['a1a1'], ['push', 'visible']]),
+  ];
+  for (const [input, hidden, kept] of cases) {
+    const out = redact(input);
+    for (const text of hidden) assert.ok(!out.includes(text), `${input} -> ${out}`);
+    for (const text of kept) assert.ok(out.includes(text), `${input} -> ${out}`);
+  }
+});
+
+test('redact keeps ordinary diagnostics readable and stays fast on long input', () => {
+  for (const text of [
+    '{"inputTokens":512,"max_tokens":40,"tokenCount":3}', 'Unexpected token \'<\', "<!DOCTYPE " is not valid JSON',
+    'spawn C:\\tools\\task-runner-configuration.exe ENOENT', 'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.3.0.tgz',
+    'git@github.com:owner/repo.git', 'npm_config_user_agent_string is unset', 'keyboard: us, monkey: 1, provider=deepseek-account',
+    'file:///C:/Dev/node_modules/@scope/index.js:12:5', 'MISSING_CREDENTIAL', 'status: credential-stored',
+  ]) assert.equal(redact(text), text);
+  const fields = { inputTokens: 512, tokens: 7, sessionId: 'a', code: 'ENOENT', configId: 'teamwork', key: 'visible' };
+  assert.deepEqual(redact(fields), fields);
+
+  const size = 200_000;
+  const start = performance.now();
+  for (const part of ['x', '-', 'token', 'token:', 'token:{', '"token":"', 'sk-', '//', '//a', 'cookie: ', '\\', '-----BEGIN PRIVATE KEY-----']) {
+    redact(part.repeat(size / part.length));
+  }
+  assert.ok(performance.now() - start < 5000, 'redaction must stay linear');
+});
+
 test('log rotates at the configured size and replaces the older backup', async t => {
   const dir = await tempDir(t);
   const file = join(dir, 'acp.log');

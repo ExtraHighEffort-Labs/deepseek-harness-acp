@@ -79,8 +79,13 @@ export class Harness {
     child.stdin.on('error', () => rpc.close());
     rpc.onNotification((method, params) => {
       if (params.sessionId !== this.#sessionId) return;
-      if (method === 'acp/job') onJob?.(params);
-      else this.#active?.event(method, params);
+      try {
+        if (method === 'acp/job') onJob?.(params);
+        else this.#active?.event(method, params);
+      } catch (error) {
+        // One event that can't be shown must not end the process, which other sessions share.
+        log.error('worker/event-failed', error, { sessionId: this.#sessionId, method, type: params.event?.type });
+      }
     });
     rpc.onRequest(async (method, params) => {
       if (method === 'user-question/ask') {

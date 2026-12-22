@@ -71,3 +71,33 @@ test('v2 tool snapshots keep parallel calls separate and preserve explicit empty
   assert.deepEqual(pending.map(u => u.status), ['in_progress', 'in_progress']);
   assert.deepEqual(emitted.filter(u => u.sessionUpdate === 'tool_call_content_chunk').map(u => u.toolCallId), ['one:3']);
 });
+
+test('a tool call without an argument object cannot end the adapter or block its session',
+  { timeout: 60_000 }, async t => {
+    const c = await v2(t);
+    const failed = turn => turn.messages.filter(u => u.status === 'failed').length;
+    const names = ['exit_plan_mode', process.platform === 'win32' ? 'pwsh' : 'bash', 'todo_write'];
+    for (const [i, name] of names.entries()) {
+      assert.equal(failed(await c.turn(2 + i, 'call ' + JSON.stringify([name, null]))), 1, name);
+    }
+    assert.equal((await c.turn(10, 'still here')).text, 'Answer still here');
+    await c.shutdown();
+
+    const reopened = await v2(t, [], c);
+    try {
+      const { updates } = await reopened.resume(11, { replayFrom: { type: 'start' } });
+      assert.deepEqual(updates.filter(u => u.name).map(u => [u.name, u.status]), names.map(name => [name, 'failed']));
+      assert.equal((await reopened.turn(12, 'back')).text, 'Answer back');
+    } finally { await reopened.shutdown(); }
+  });
+
+test('replay skips an event it cannot show and keeps the rest', () => {
+  const transcript = new Transcript(process.cwd(), () => {});
+  const message = (seq, text) => ({ type: 'assistant/message', seq, data: { message: { content: [{ type: 'text', text }] } } });
+  transcript.restore([
+    { type: 'step/start', seq: 1, data: {} }, message(2, 'before'),
+    { type: 'todo/write', seq: 3, data: null },
+    { type: 'step/start', seq: 4, data: {} }, message(5, 'after'),
+  ], new Map());
+  assert.deepEqual(transcript.snapshot().map(row => row.content[0].text), ['before', 'after']);
+});

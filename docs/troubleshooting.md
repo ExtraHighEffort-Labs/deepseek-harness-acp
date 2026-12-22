@@ -48,8 +48,9 @@ Logged events include:
 
 The log never contains prompt text, the client's system prompt, MCP server environment variables or headers, conversation content or tool output. Call sites only pass safe fields such as event names, ids, codes, counts and error details. On top of that, every string is scrubbed before writing:
 
-- API-key-like strings (`sk-...`), `Bearer ...` tokens, JWT-like tokens and `api_key=...` / `token:...` / `secret=...` / `password:...` / `authorization:...` values become `[redacted]`, including quoted JSON forms such as `"apiKey":"..."`.
-- Any field named like a credential (`token`, `apiKey`, `password`, `authorization`, `cookie`, `headers`, `env` and similar) is dropped whole, whatever its value looks like.
+- API-key-like strings (`sk-...`), GitHub, GitLab, Slack and npm tokens, `Bearer ...` tokens, JWT-like tokens, private key files and the user name and password in a URL become `[redacted]`.
+- So does the value after any name that ends like a credential: `api_key`, `token`, `secret`, `password`, `authorization`, `cookie` and similar, with any prefix (`access_token`, `x-api-key`, `DEEPSEEK_API_KEY`) and in quoted JSON such as `"apiKey":"..."`.
+- Any field with such a name, and any field named `headers` or `env`, is dropped whole, whatever its value looks like.
 - Strings longer than 4,000 characters are truncated, error stacks keep at most 20 lines, and error causes are included only to three levels deep.
 
 When the file grows past 5 MiB it is rotated: the old file is renamed to `<path>.1` (replacing any previous `.1`) and a fresh file is started. Logging never writes to stdout, so it cannot corrupt the ACP JSON-RPC stream, and logging failures never interrupt the adapter.

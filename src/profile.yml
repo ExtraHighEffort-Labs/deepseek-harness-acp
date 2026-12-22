@@ -14,3 +14,6 @@
   disabled: true
 - id: tool-subagent-control
   disabled: true
+# A workflow script starts subagents too.
+- id: tool-workflow
+  disabled: true

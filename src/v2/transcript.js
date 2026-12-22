@@ -1,3 +1,4 @@
+import { log } from '../log.js';
 import { describeTool, textContent, toolResult } from '../tools.js';
 import { restoreContent } from './content.js';
 import { DisplayTerminal } from './terminals.js';
@@ -31,11 +32,16 @@ export class Transcript {
     silent.#cancelled = cancelledCalls(events);
     const stopped = cancelledResults(events);
     for (const event of events) {
-      if (event.type === 'user/message') {
-        // The worker sends one block per native block, with stored pictures. The
-        // saved layout turns links and embedded resources back into their blocks.
-        silent.user(event.data.id, restoreContent(event.data.content, links.get(event.data.id)));
-      } else silent.event(event, stopped.has(event.seq));
+      try {
+        if (event.type === 'user/message') {
+          // The worker sends one block per native block, with stored pictures. The
+          // saved layout turns links and embedded resources back into their blocks.
+          silent.user(event.data.id, restoreContent(event.data.content, links.get(event.data.id)));
+        } else silent.event(event, stopped.has(event.seq));
+      } catch (error) {
+        // One event that can't be shown must not make the whole session unavailable.
+        log.error('session/replay-event-failed', error, { type: event.type, seq: event.seq });
+      }
     }
     silent.finish(true);
     this.#rows = silent.#rows;

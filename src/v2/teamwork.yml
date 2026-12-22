@@ -15,3 +15,5 @@
   disabled: false
   config:
     interrupt: true
+- id: tool-workflow
+  disabled: false

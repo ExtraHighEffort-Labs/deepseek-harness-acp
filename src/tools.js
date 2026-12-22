@@ -8,7 +8,8 @@ const kinds = new Map([
 
 function inputOf(raw) {
   if (!raw) return {};
-  try { return JSON.parse(raw); } catch { return raw; }
+  // A model can send null as the arguments. That is a call without any.
+  try { return JSON.parse(raw) ?? {}; } catch { return raw; }
 }
 
 export function describeTool(cwd, { name, arguments: args }, toolCallId) {

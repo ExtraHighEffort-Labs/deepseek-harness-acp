@@ -4,26 +4,38 @@ import { fullyQualified } from './input.js';
 // JSON Lines diagnostics log. Off unless DSH_ACP_LOG is a fully qualified
 // absolute path. Logging is best effort and must never affect the ACP stream.
 const patterns = [
-  [/sk-[A-Za-z0-9_-]{16,}/g, '[redacted]'],
+  // A private key file, also one that was cut off before its end.
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted]'],
+  // The user name and password in a URL.
+  [/\/\/[^\s/?#"'\\]+@/g, '//[redacted]@'],
+  // Not the "sk-" inside a word such as "task-runner".
+  [/(?<![A-Za-z])sk-[\w-]{8,}/g, '[redacted]'],
+  // GitHub, GitLab, Slack and npm.
+  [/(?<![A-Za-z0-9])(?:(?:gh[oprsu]|github_pat)_\w{16,}|(?:glpat|xox[a-z])-[\w-]{16,}|npm_[A-Za-z0-9]{30,})/g, '[redacted]'],
   // Stops at quotes and backslashes, so "authorization":"Bearer …" keeps its closing quote.
   [/(?:Bearer|Basic)\s+[^\s"'\\]+/gi, '[redacted]'],
-  [/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]'],
+  [/(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]'],
 ];
-// A credential name and its separator: key=…, key: …, "key":… and the same
-// with escaped quotes, as in JSON inside a JSON string (\"apiKey\":\"…\").
-const credential = /(\\*["']?)(api[_-]?key|token|secret|password|passwd|authorization|cookie)\1\s*[:=]\s*/gi;
+// How the name of a secret ends. Any prefix counts, as in db_password, x-api-key
+// or refreshToken. A suffix doesn't, so counters such as inputTokens stay readable.
+const secretName = 'authorization|cookies?|passwords?|passwds?|passphrases?|secrets?|credentials?|token|' +
+  '(?:api|access|private|secret|signing|encryption)[_-]?keys?';
+// Such a name and its separator: key=…, key: …, "key":… and the same with
+// escaped quotes, as in JSON inside a JSON string (\"apiKey\":\"…\").
+const credential = new RegExp('(' + secretName + ')\\\\*["\']?\\s*[:=]\\s*', 'gi');
+// Values under these keys are dropped whole, whatever they look like.
+const secretKeys = new RegExp('(?:' + secretName + ')$|^(?:headers|env)$', 'i');
+// An unquoted header value has spaces and separators of its own: "Cookie: a=1; b=2".
+const headerName = /^(?:authorization|cookies?)$/i;
 
-// Where the value that starts at `from` ends. A quoted value ends at the quote
-// that closes it at its own escape level. With k backslashes before the opening
-// quote, a run of r backslashes before a later quote closes it when
-// r % (2k + 2) === k. So \" inside "…" and \\\" inside \"…\" stay in the value.
-// An unclosed quote runs to the end of the text. An unquoted value ends at
-// whitespace or a separator.
-function valueEnd(text, from) {
-  // A scheme pattern may already have replaced the value, as in "Authorization: Bearer …".
-  if (text.startsWith('[redacted]', from)) return from + '[redacted]'.length;
+// Where the string whose opening quote is at `from` ends, or undefined if there
+// is no quote. It ends at the quote that closes it at its own escape level. With
+// k backslashes before the opening quote, a run of r backslashes before a later
+// quote closes it when r % (2k + 2) === k. So \" inside "…" and \\\" inside
+// \"…\" stay in the value. An unclosed quote runs to the end of the text.
+function stringEnd(text, from) {
   const open = /^(\\*)(["'])/.exec(text.slice(from, from + 256));
-  if (!open) return from + /^[^\s,;&}\]]*/.exec(text.slice(from))[0].length;
+  if (!open) return;
   const [prefix, slashes, quote] = open;
   const level = slashes.length;
   let run = 0;
@@ -35,21 +47,41 @@ function valueEnd(text, from) {
   return text.length;
 }
 
+// Where the object or array that opens at `from` ends. Brackets in its strings
+// don't count. An unclosed one runs to the end of the text.
+function containerEnd(text, from) {
+  const tokens = /\\*["']|[[\]{}]|\\+/g;
+  tokens.lastIndex = from;
+  let depth = 0;
+  for (let token; (token = tokens.exec(text)?.[0]);) {
+    if (/["']$/.test(token)) {
+      tokens.lastIndex = stringEnd(text, tokens.lastIndex - token.length) ?? tokens.lastIndex;
+    } else if (token === '[' || token === '{') depth++;
+    else if ((token === ']' || token === '}') && --depth === 0) return tokens.lastIndex;
+  }
+  return text.length;
+}
+
+// Where the value that starts at `from` ends.
+function valueEnd(text, from, name) {
+  // A pattern may already have replaced the value, as in "Authorization: Bearer …".
+  if (text.startsWith('[redacted]', from)) return from + '[redacted]'.length;
+  if (text[from] === '[' || text[from] === '{') return containerEnd(text, from);
+  return stringEnd(text, from) ??
+    from + (headerName.test(name) ? /^.*/ : /^[^\s,;&}\]]*/).exec(text.slice(from))[0].length;
+}
+
 function redactCredentials(text) {
   let out = '';
   let last = 0;
   credential.lastIndex = 0;
   for (let match; (match = credential.exec(text));) {
-    const start = match.index;
-    const end = valueEnd(text, start + match[0].length);
-    out += text.slice(last, start) + match[2] + '=[redacted]';
-    last = credential.lastIndex = Math.max(end, start + match[0].length);
+    const from = credential.lastIndex;
+    out += text.slice(last, from) + '[redacted]';
+    last = credential.lastIndex = valueEnd(text, from, match[1]);
   }
   return out + text.slice(last);
 }
-// Values under these keys are dropped whole, whatever they look like. Exact
-// names only, so that counters such as inputTokens stay readable.
-const secretKeys = /^(?:authorization|cookie|set-cookie|password|passwd|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|headers|env)$/i;
 const maxString = 4000;
 const maxStackLines = 20;
 const maxCauseDepth = 3;

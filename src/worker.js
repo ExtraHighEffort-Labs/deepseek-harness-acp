@@ -1,5 +1,6 @@
 // Private child process. Its stdin/stdout belong to the installed dsh SDK server.
 // The separate Node IPC channel carries readiness and session-scoped controls.
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromHarness } from './installation.js';
 import { redact } from './log.js';
@@ -19,6 +20,16 @@ function errorSummary(error) {
   return { name: 'Error', message: String(value) };
 }
 
+// Harness does not start if a .env file sets a name that it reserves, such as
+// NODE_OPTIONS. Report the name, never the value, so the user can find the line.
+async function reportRefusedEnv(error) {
+  const [, path, name] = /: (.+) sets "([\w.-]{1,100})", which only the launching environment may set/
+    .exec(error?.message) ?? [];
+  if (!name) return;
+  const reply = { type: 'refused-env', name, home: path !== resolve('.env') };
+  await new Promise(done => process.send(reply, done));
+}
+
 const manifest = process.argv[2];
 const v2 = process.argv[3] === 'v2' ? await import('./v2/worker.js') : undefined;
 const teamwork = !!v2 && process.argv.slice(4).includes('teamwork');
@@ -27,6 +38,13 @@ const records = v2 && await fromHarness(manifest, 'dsh-session-store');
 const [boot, app, protocol] = await Promise.all(
   ['dsh/profile-boot', 'dsh-app-boot', 'dsh-sdk-protocol'].map(name => fromHarness(manifest, name)),
 );
+let environment;
+try {
+  environment = app.loadLayeredEnv('dsh');
+} catch (error) {
+  await reportRefusedEnv(error);
+  throw error;
+}
 const { ctx, shutdown } = await boot.runProfile({
   profile: 'sdk',
   args: [],
@@ -35,7 +53,7 @@ const { ctx, shutdown } = await boot.runProfile({
     ...(v2 && process.argv.slice(4).includes('questions') ? ['./v2/questions.yml'] : []),
     ...(teamwork ? ['./v2/teamwork.yml'] : [])]
     .map(path => fileURLToPath(new URL(path, import.meta.url))),
-  environment: app.loadLayeredEnv('dsh'),
+  environment,
 });
 
 // The SDK's session.event is durable and only commits assistant/message after

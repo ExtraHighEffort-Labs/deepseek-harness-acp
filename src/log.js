@@ -16,6 +16,7 @@ const patterns = [
   [/(?:Bearer|Basic)\s+[^\s"'\\]+/gi, '[redacted]'],
   [/(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]'],
 ];
+const keyMarks = /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/g;
 // How the name of a secret ends. Any prefix counts, as in db_password, x-api-key
 // or refreshToken. A suffix doesn't, so counters such as inputTokens stay readable.
 const secretName = 'authorization|cookies?|passwords?|passwds?|passphrases?|secrets?|credentials?|token|' +
@@ -28,11 +29,11 @@ const secretKeys = new RegExp('(?:' + secretName + ')$|^(?:headers|env)$', 'i');
 // An unquoted header value has spaces and separators of its own: "Cookie: a=1; b=2".
 const headerName = /^(?:authorization|cookies?)$/i;
 
-// Where the string whose opening quote is at `from` ends, or undefined if there
-// is no quote. It ends at the quote that closes it at its own escape level. With
-// k backslashes before the opening quote, a run of r backslashes before a later
-// quote closes it when r % (2k + 2) === k. So \" inside "…" and \\\" inside
-// \"…\" stay in the value. An unclosed quote runs to the end of the text.
+// Where the string whose opening quote is at `from` ends, undefined if there is
+// no quote, or Infinity if nothing closes it. It ends at the quote that closes it
+// at its own escape level. With k backslashes before the opening quote, a run of
+// r backslashes before a later quote closes it when r % (2k + 2) === k. So \" inside "…" and \\\" inside
+// \"…\" stay in the value.
 function stringEnd(text, from) {
   const open = /^(\\*)(["'])/.exec(text.slice(from, from + 256));
   if (!open) return;
@@ -44,11 +45,11 @@ function stringEnd(text, from) {
     if (text[at] === quote && run % (2 * level + 2) === level) return at + 1;
     run = 0;
   }
-  return text.length;
+  return Infinity;
 }
 
-// Where the object or array that opens at `from` ends. Brackets in its strings
-// don't count. An unclosed one runs to the end of the text.
+// Where the object or array that opens at `from` ends, or Infinity if nothing
+// closes it. Brackets in its strings don't count.
 function containerEnd(text, from) {
   const tokens = /\\*["']|[[\]{}]|\\+/g;
   tokens.lastIndex = from;
@@ -59,7 +60,7 @@ function containerEnd(text, from) {
     } else if (token === '[' || token === '{') depth++;
     else if ((token === ']' || token === '}') && --depth === 0) return tokens.lastIndex;
   }
-  return text.length;
+  return Infinity;
 }
 
 // Where the value that starts at `from` ends.
@@ -71,7 +72,15 @@ function valueEnd(text, from, name) {
     from + (headerName.test(name) ? /^.*/ : /^[^\s,;&}\]]*/).exec(text.slice(from))[0].length;
 }
 
-function redactCredentials(text) {
+// Replaces every secret in the text. `open` tells if the last one goes on in text
+// that isn't here yet. 'sure' is a key file without its end, or a name without its
+// value. 'maybe' is a bracket or quote that nothing closes, which can also be a
+// stray one in a line of code.
+export function scrubText(text) {
+  const marks = text.match(keyMarks);
+  let open = marks?.at(-1).startsWith('-----BEGIN') ? 'sure' : undefined;
+  // Schemes first: otherwise "Authorization: Bearer x" would lose only "Bearer".
+  for (const [pattern, replacement] of patterns) text = text.replace(pattern, replacement);
   let out = '';
   let last = 0;
   credential.lastIndex = 0;
@@ -79,8 +88,10 @@ function redactCredentials(text) {
     const from = credential.lastIndex;
     out += text.slice(last, from) + '[redacted]';
     last = credential.lastIndex = valueEnd(text, from, match[1]);
+    if (from === text.length) open = 'sure';
+    else if (last === Infinity) open ??= 'maybe';
   }
-  return out + text.slice(last);
+  return { text: out + text.slice(last), open };
 }
 const maxString = 4000;
 const maxStackLines = 20;
@@ -90,10 +101,7 @@ let failures = 0;
 let disabled = false;
 
 function scrubString(text) {
-  let out = String(text);
-  // Schemes first: otherwise "Authorization: Bearer x" would lose only "Bearer".
-  for (const [pattern, replacement] of patterns) out = out.replace(pattern, replacement);
-  out = redactCredentials(out);
+  const { text: out } = scrubText(String(text));
   return out.length > maxString ? out.slice(0, maxString - 3) + '...' : out;
 }
 

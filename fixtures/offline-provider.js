@@ -84,6 +84,8 @@ export async function apply(ctx) {
       const text = messages[index]?.content.map(block => block.text).join('') ?? '';
       const result = messages.slice(index + 1).find(m => m.role === 'tool');
       if (text === 'auth-error') throw new LlmError('private-test-detail', 'ACCOUNT_TOKEN_INVALID');
+      // What Harness and its plugins may print, as in: stderr "first\nsecond\n".
+      if (text.startsWith('stderr ')) process.stderr.write(JSON.parse(text.slice(7)));
       if (text === 'slow') {
         yield { type: 'text-delta', index: 0, text: 'started' };
         await delay(20_000, undefined, { signal });

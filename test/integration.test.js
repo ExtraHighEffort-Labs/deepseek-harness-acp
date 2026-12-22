@@ -149,6 +149,41 @@ test('cancels during startup, keeps context between prompts and suppresses raw m
   assert.doesNotMatch(JSON.stringify(error), /private-test-detail/);
 });
 
+for (const version of [2, 1]) {
+  test('a .env file that Harness refuses is named to a v' + version + ' client, without its value', { timeout: 60_000 }, async t => {
+    const { send, next, cwd, home } = await start(t, version, [], undefined, false);
+    let id = 0;
+    // Skips updates, and returns the reply.
+    const call = async (method, params) => {
+      send({ id: ++id, method, params });
+      for (;;) {
+        const message = await next();
+        if (message.id === id && !message.method) return message;
+      }
+    };
+    const ask = async () => {
+      const { result } = await call('session/new', { cwd, mcpServers: [] });
+      return call('session/prompt', { sessionId: result.sessionId, prompt: [{ type: 'text', text: 'hello' }] });
+    };
+    for (const [folder, name, place] of [
+      [cwd, 'NODE_EXTRA_CA_CERTS', /this folder/], [cwd, 'http_proxy', /this folder/], [home, 'NODE_OPTIONS', /Harness home/],
+    ]) {
+      const file = join(folder, '.env');
+      await writeFile(file, 'PORT=3000\n' + name + '=private-test-value\n');
+      const { error } = await ask();
+      assert.equal(error?.code, -32603, JSON.stringify(error));
+      assert.ok(error.message.includes(name), error.message);
+      assert.match(error.message, place);
+      assert.ok(!JSON.stringify(error).includes('private-test-value'), JSON.stringify(error));
+      assert.ok(!JSON.stringify(error).includes('fixture repo'), 'No local path: ' + JSON.stringify(error));
+      await rm(file);
+    }
+    // An ordinary file is fine, and nothing of the refused ones stays behind.
+    await writeFile(join(cwd, '.env'), 'PORT=3000\n');
+    assert.equal((await ask()).error, undefined);
+  });
+}
+
 test('closing one active session withdraws its request without disturbing another workspace', { timeout: 45_000 }, async t => {
   const { send, next, prompt, cwd, sessionId } = await start(t);
   const other = join(dirname(cwd), 'other repo');

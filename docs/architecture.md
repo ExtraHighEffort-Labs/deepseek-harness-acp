@@ -60,7 +60,7 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 ### Media, MCP & Security Boundaries
 
 - [`src/v2/content.js`](../src/v2/content.js), [`src/v2/images.js`](../src/v2/images.js), [`src/v2/audio.js`](../src/v2/audio.js) — Validate attachments as a whole before queuing. Harness stores images natively (replay loads up to 64 MiB newest-first, showing `[Image unavailable]` for older ones); audio clips replay as transcripts. Leading `/word` tokens inside embedded files or transcripts never trigger Harness skills.
-- **Client MCP:** Headers and env vars are passed to the private worker over IPC and kept out of the SQLite index, command lines, errors, and replay. Stdio servers require absolute executable paths; SSE and credential templates are unsupported.
+- **Client MCP:** Headers and env vars are passed to the private worker over IPC and kept out of the SQLite index, command lines, errors, and replay. Stdio servers require absolute executable paths; SSE is unsupported, and a `${credential:…}` template is refused in every setting of a server, because Harness would fill in a saved credential.
 - [`src/v2/auth.js`](../src/v2/auth.js) & [`src/v2/auth/web-billing.js`](../src/v2/auth/web-billing.js) — Run account checks and optional browser sign-in in an isolated Harness helper process that returns no secrets, enforce the account-only billing latch, and pin automatic web search/fetch billing to the signed-in account.
 - **Per-launch overlays:** Disable Harness scheduling by default and keep delegation disabled unless **Agent teamwork** ([`src/v2/teamwork.js`](../src/v2/teamwork.js)) is enabled for the session. Raw provider diagnostics are stripped from ACP RPC errors.
 
@@ -70,7 +70,7 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 
 ### Automated Offline Suite
 
-The repository ships with **241 automated tests** across 30 test files (`test/*.test.js`), executed through [`scripts/offline-tests.js`](../scripts/offline-tests.js):
+The repository ships with **246 automated tests** across 30 test files (`test/*.test.js`), executed through [`scripts/offline-tests.js`](../scripts/offline-tests.js):
 
 - **Strict isolation:** Every test process runs in a disposable Harness home (`~/.cache/deepseek-harness-acp-tests` on Windows, `/var/tmp` on Unix) with all live DeepSeek routes disabled and a non-routable proxy set, ensuring zero accidental network requests, credit spend, or personal profile mutation.
 - **Real Harness plugins + scripted models:** Exercises actual Harness SDK plugins, file edits/diffs, PowerShell/shell execution and cancellation, loopback HTTP and local stdio MCP servers, SQLite index migrations and concurrent ownership locks, billing guards, teamwork delegation, interactive questions, and local audio transcription.

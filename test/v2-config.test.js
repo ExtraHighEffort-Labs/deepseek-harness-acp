@@ -22,6 +22,8 @@ test('v2 validates session scope, MCP transports, config tags, prompts and repla
     assert.equal(reply.error?.code, code, method + ' ' + JSON.stringify(reply));
   }
   const text = [{ type: 'text', text: 'no' }];
+  const template = '$' + '{credential:TEST}';
+  const http = { name: 'example', type: 'http', url: 'https://example.invalid/' };
   for (const params of [
     { cwd: '.' }, { cwd, additionalDirectories: ['relative'] }, { cwd, additionalDirectories: [join(cwd, 'missing')] },
     { cwd, additionalDirectories: [dirname(cwd), join(cwd, 'sample.txt')] },
@@ -30,7 +32,15 @@ test('v2 validates session scope, MCP transports, config tags, prompts and repla
     { cwd, mcpServers: [stdio, stdio] }, { cwd, mcpServers: [{ ...stdio, command: 'node' }] },
     { cwd, mcpServers: [{ name: 'example', type: 'sse', url: 'https://example.invalid/' }] },
     { cwd, mcpServers: [{ name: 'example', type: 'http', url: 'file:///example' }] },
-    { cwd, mcpServers: [{ ...stdio, env: [{ name: 'VAR', value: '$' + '{credential:TEST}' }] }] },
+    // Harness would put a saved credential in place of these, wherever they are.
+    { cwd, mcpServers: [{ ...stdio, env: [{ name: 'VAR', value: template }] }] },
+    { cwd, mcpServers: [{ ...stdio, args: [...stdio.args, '--key=' + template] }] },
+    { cwd, mcpServers: [{ ...stdio, command: join(cwd, template) }] },
+    { cwd, mcpServers: [{ ...http, headers: [{ name: 'X-Key', value: template }] }] },
+    { cwd, mcpServers: [{ ...http, url: http.url + '?key=' + template }] },
+    { cwd, mcpServers: [{ ...http, url: http.url + '#' + template }] },
+    // The URL parser drops the tab, which would complete the template.
+    { cwd, mcpServers: [{ ...http, url: http.url + '?key=' + template.replace(':', '\t:') }] },
     { cwd, mcpServers: [{ ...stdio, env: [...stdio.env, ...stdio.env] }] },
   ]) await rejects('session/new', params);
   for (const prompt of [[], [{ type: 'text', text: ' ' }], [{ type: 'image', mimeType: 'image/png', data: 'YQ==' }],

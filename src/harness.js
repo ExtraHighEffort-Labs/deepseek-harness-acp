@@ -2,13 +2,18 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { fromHarness } from './installation.js';
-import { log, redact } from './log.js';
+import { log, scrubText } from './log.js';
 import { admitRoute } from './v2/auth/billing.js';
 
 export const MODEL = 'deepseek-flash';
 
 const refusedPrompt = () => RequestError.invalidParams(undefined,
   'Harness cannot use this system prompt, because its own configuration has a complete one.');
+
+export const refusedEnv = ({ name, home }) => new RequestError(-32603,
+  'Harness cannot start, because the .env file in ' + (home ? 'the Harness home' : 'this folder') + ' sets ' + name +
+  ', which it does not accept there. Remove that line and start a new session. If Harness needs the setting, ' +
+  'add it to the environment of this agent instead.');
 
 // One SDK process per active ACP session. Harness fixes its workspace and
 // provider at initialize, so changing cwd on a shared process is unsafe.
@@ -107,6 +112,7 @@ export class Harness {
         once(child, 'message', { signal }),
         this.#closed.then(() => { throw new Error('Harness exited during startup'); }),
       ]);
+      if (ready?.type === 'refused-env') throw refusedEnv(ready);
       if (ready?.type !== 'ready' || !['deepseek-account', 'deepseek-official'].includes(ready.provider)) {
         throw new Error('Missing live plugin or unknown model route');
       }
@@ -134,21 +140,36 @@ export class Harness {
     const pid = child.pid;
     const maxLine = 2000;
     const maxLines = 200;
+    // The most that waits for the end of a line, or of a secret over several lines.
+    const maxHeld = 64 * 1024;
     let pending = '';
     let skipping = false;
     let lines = 0;
     let marked = false;
-    const emit = raw => {
-      if (lines >= maxLines) {
-        if (!marked) {
-          marked = true;
-          log.warn('worker/stderr', { sessionId, pid, line: '[truncated]', truncated: true });
-        }
-        return;
+    let held = [];
+    let size = 0;
+    const write = text => {
+      for (const line of text.split('\n')) {
+        if (marked) return;
+        marked = lines++ >= maxLines;
+        log.warn('worker/stderr', { sessionId, pid,
+          ...(marked ? { line: '[truncated]', truncated: true } : { line: line.slice(0, maxLine) }) });
       }
-      lines++;
-      const text = redact(raw);
-      log.warn('worker/stderr', { sessionId, pid, line: text.length > maxLine ? text.slice(0, maxLine) : text });
+    };
+    // A secret can take several lines, such as a key file or a list of cookies.
+    // Each line alone looks harmless, so keep them together until it ends.
+    const emit = (raw, last = false) => {
+      if (marked) return;
+      held.push(raw);
+      size += raw.length;
+      const { text, open } = scrubText(held.join('\n'));
+      // An empty line ends a mere 'maybe', so that a stray bracket above a stack
+      // trace doesn't hide the error.
+      const wait = open === 'sure' || (open && raw.trim());
+      if (wait && !last && held.length < maxLines && size < maxHeld) return;
+      held = [];
+      size = 0;
+      write(text);
     };
     child.stderr.setEncoding('utf8');
     child.stderr.on('error', () => {});
@@ -166,15 +187,15 @@ export class Harness {
         emit(text.slice(0, at).replace(/\r$/, ''));
         text = text.slice(at + 1);
       }
-      if (!skipping && text.length > maxLine) {
-        emit(text.slice(0, maxLine));
+      if (!skipping && text.length > maxHeld) {
+        emit(text.slice(0, maxHeld));
         skipping = true;
         text = '';
       }
       pending = text;
     });
     child.stderr.on('end', () => {
-      if (pending && !skipping) emit(pending.replace(/\r$/, ''));
+      if (held.length || pending) emit(pending.replace(/\r$/, ''), true);
       pending = '';
     });
   }

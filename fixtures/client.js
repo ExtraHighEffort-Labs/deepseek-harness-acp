@@ -11,7 +11,7 @@ const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const provider = fileURLToPath(new URL('../fixtures/offline-provider.js', import.meta.url));
 export const root = scratch;
 
-export async function start(t, version = 1, servers = [], existing, create = true) {
+export async function start(t, version = 1, servers = [], existing, create = true, extra = {}) {
   await mkdir(root, { recursive: true });
   const dir = existing ?? await mkdtemp(join(root, 'acp-'));
   const home = join(dir, 'home');
@@ -24,7 +24,7 @@ export async function start(t, version = 1, servers = [], existing, create = tru
       { insert: [{ id: 'fixture-model', name: provider }] }]));
   }
   // Also checks an earlier client's folder, which the test hands in.
-  const env = isolated({ dir, home, cwd });
+  const env = { ...isolated({ dir, home, cwd }), ...extra };
   const child = spawn(process.execPath, [cli], { env, cwd: dir, windowsHide: true });
   const exited = once(child, 'close');
   const errors = [];

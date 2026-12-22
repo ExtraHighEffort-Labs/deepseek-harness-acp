@@ -50,6 +50,7 @@ The log never contains prompt text, the client's system prompt, MCP server envir
 
 - API-key-like strings (`sk-...`), GitHub, GitLab, Slack and npm tokens, `Bearer ...` tokens, JWT-like tokens, private key files and the user name and password in a URL become `[redacted]`.
 - So does the value after any name that ends like a credential: `api_key`, `token`, `secret`, `password`, `authorization`, `cookie` and similar, with any prefix (`access_token`, `x-api-key`, `DEEPSEEK_API_KEY`) and in quoted JSON such as `"apiKey":"..."`.
+- Worker stderr lines are kept back while such a secret goes on over several lines, as in a key file or a list of cookies, and then written with the secret removed. This stops after 200 lines or 64 KiB, so a longer secret can still leave a part of itself in the log.
 - Any field with such a name, and any field named `headers` or `env`, is dropped whole, whatever its value looks like.
 - Strings longer than 4,000 characters are truncated, error stacks keep at most 20 lines, and error causes are included only to three levels deep.
 
@@ -88,6 +89,14 @@ Checks:
 9. **logging** — whether `DSH_ACP_LOG` is set to a usable absolute path whose parent folder exists and is writable.
 
 Doctor output contains only statuses, paths and versions, never credentials or secrets. It does not change your sign-in, history or billing marker.
+
+## A Session Does Not Open Because of a .env File
+
+Harness reads the `.env` file of the project folder and the one in the Harness home. It refuses to start if either sets a name that decides how a program starts or reaches the network, such as `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS`, `PATH`, `EDITOR`, or anything that begins with `DSH_`. Proxy settings such as `HTTP_PROXY` are refused in a project folder only. The error names the setting and the file:
+
+> Harness cannot start, because the .env file in this folder sets NODE_OPTIONS, which it does not accept there.
+
+Remove that line and start a new session. If Harness needs the setting, add it to the **Environment** section of your T3 provider. If your project needs it in a file, use one with another name, such as `.env.local`, which Harness does not read.
 
 ## Filing an Issue
 

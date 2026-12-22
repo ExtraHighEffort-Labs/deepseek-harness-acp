@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { environment, offline, scratch } from '../fixtures/isolated.js';
+import { v2 } from '../fixtures/v2-client.js';
 import { log, redact } from '../src/log.js';
 
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
@@ -237,6 +238,58 @@ test('logging failures never throw, never create parent folders, and disable log
   for (let i = 0; i < 5; i++) assert.doesNotThrow(() => fresh.log.info('failure/test', { i }));
   assert.equal(existsSync(join(dir, 'missing')), false);
   assert.equal(fresh.log.enabled, false);
+});
+
+test('a secret that the worker prints over several lines stays out of the log, and the rest is kept', { timeout: 60_000 }, async t => {
+  const dir = await tempDir(t);
+  const file = join(dir, 'acp.log');
+  const c = await v2(t, [], undefined, { DSH_ACP_LOG: file });
+  const body = Array.from({ length: 30 }, (_, i) => 'zzKEY' + i + 'x'.repeat(50));
+  const key = (kind, ...lines) => ['-----BEGIN ' + kind + '-----', ...lines, '-----END ' + kind + '-----'];
+  const text = [
+    'visible-0', ...key('PRIVATE KEY', ...body), 'visible-1',
+    // An encrypted key has an empty line below its headers.
+    'read ' + key('RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED', '', ...body).join('\r\n') + ' visible-2',
+    'headers: { "set-cookie": [', '  "sid=zzCOOKIE1; Path=/",', '  "last=zzCOOKIE2"', '], "status": "visible-3" }',
+    'credentials: {', '  user: "zzUSER",', '  nested: { value: "zz}VALUE" }', '}, visible-4',
+    'password:', '', '  zzPASSWORD', 'visible-5',
+    'token: "zzTOKEN1', 'zzTOKEN2" visible-6',
+    // The source line above a stack trace. Its bracket never closes, and an empty line ends it.
+    'const token = {', '              ^', '', 'Error: visible-7', '    at visible-8',
+    // Longer than a line in the log, and closed on the same line.
+    '{"token":["' + 'zzLONG'.repeat(1000) + '"],"next":"visible-9"}', 'visible-10',
+  ].join('\n') + '\n';
+  await c.turn(2, 'stderr ' + JSON.stringify(text));
+  // More lines than a worker may log, and a key that never ends.
+  await c.turn(3, 'stderr ' + JSON.stringify('cut -----BEGIN PRIVATE KEY-----\n' + body.join('\n') + '\nzzLAST'));
+  await c.shutdown();
+
+  const entries = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const lines = entries.filter(entry => entry.event === 'worker/stderr').map(entry => entry.line);
+  const all = lines.join('\n');
+  assert.doesNotMatch(all, /zz/);
+  for (let i = 0; i <= 10; i++) assert.match(all, new RegExp('visible-' + i + '\\b'));
+  assert.ok(lines.includes('cut [redacted]'), all);
+  assert.ok(lines.every(line => line.length <= 2000 && !/[\r\n]/.test(line)), all);
+});
+
+test('worker stderr in the log is limited, also when a key never ends', { timeout: 60_000 }, async t => {
+  const dir = await tempDir(t);
+  const file = join(dir, 'acp.log');
+  const c = await v2(t, [], undefined, { DSH_ACP_LOG: file });
+  const many = (name, count) => Array.from({ length: count }, (_, i) => name + i).join('\n') + '\n';
+  await c.turn(2, 'stderr ' + JSON.stringify('-----BEGIN PRIVATE KEY-----\n' + many('zzKEY', 150)));
+  await c.turn(3, 'stderr ' + JSON.stringify(many('later', 500)));
+  await c.shutdown();
+
+  const entries = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const lines = entries.filter(entry => entry.event === 'worker/stderr').map(entry => entry.line);
+  assert.doesNotMatch(lines.join('\n'), /zz/);
+  // The lost end hides some lines, but not everything after it.
+  assert.ok(lines.includes('later100'), lines.slice(0, 5).join());
+  assert.equal(lines.filter(line => line === '[truncated]').length, 1);
+  assert.equal(lines.at(-1), '[truncated]');
+  assert.equal(lines.length, 201);
 });
 
 test('server stdout stays pure JSON-RPC when logging is enabled', { timeout: 30_000 }, async t => {

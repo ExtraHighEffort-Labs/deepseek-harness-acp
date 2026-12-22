@@ -40,7 +40,7 @@ Detailed guide to using **DeepSeek Harness ACP** in T3 Code and other ACP v2 cli
 
 Enable **Agent teamwork** before sending work that benefits from parallel delegation. Harness decides when to delegate (to test it explicitly, ask the lead to create a shared task, assign a teammate to inspect a file, and mark the task done).
 
-- The lead can spawn fresh or forked teammates, exchange messages, list/wait/interrupt teammates, and manage shared tasks.
+- The lead can spawn fresh or forked teammates, exchange messages, list/wait/interrupt teammates, manage shared tasks, and run Harness `workflow` scripts that start several subagents at once.
 - T3 receives shared board updates with owners and progress. Each local [ACP child session](https://agentclientprotocol.com/protocol/v2/subagents) reports its assignment, status, and final reply.
 - Child sessions share the same checkout (no separate worktrees), inherit the lead's sandbox, extra folders, and system instructions, and cannot grant themselves wider permissions.
 - The toggle is saved per session. Change it while idle after background commands finish:

@@ -38,7 +38,7 @@ test('Agent teamwork is opt-in, provides the real task board and delegation tool
     await toggle(c, 4, true);
     const tools = await toolList(c, 5);
     for (const name of ['subagent', 'subagent_fork', 'send_message', 'wait_agent', 'list_agents', 'interrupt_agent',
-      'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']) {
+      'workflow', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']) {
       assert.ok(tools.includes(name), name + ' missing from ' + tools.join(', '));
     }
     const created = await c.turn(6, call('team_task_create', {
@@ -77,6 +77,23 @@ test('Agent teamwork is opt-in, provides the real task board and delegation tool
       assert.deepEqual(board(removed.messages), board(completed.messages));
       assert.ok(removed.messages.some(m => m.sessionUpdate === 'plan_removed' && m.planId === 'team'));
     } finally { await resumed.shutdown(); }
+  });
+
+test('a workflow script reaches subagents only with Agent teamwork on, and shows them as child sessions',
+  { timeout }, async t => {
+    const c = await v2(t);
+    const script = call('workflow', { meta: { name: 'fixture', description: 'Check the fixture' },
+      script: "return await Promise.all(['one', 'two'].map(name => agent('team-fixture-report ' + name)));" });
+    const children = turn => turn.messages.filter(u => u.sessionUpdate === 'subagent_update').map(u => u.state.state).sort();
+    const refused = await c.turn(2, script);
+    assert.equal(refused.messages.findLast(u => u.status).status, 'failed');
+    assert.deepEqual(children(refused), []);
+    await toggle(c, 3, true);
+    const ran = await c.turn(4, script);
+    assert.equal(ran.messages.findLast(u => u.status).status, 'completed');
+    assert.deepEqual(children(ran), ['idle', 'idle', 'running', 'running']);
+    await toggle(c, 5, false);
+    assert.deepEqual(await toolList(c, 6), []);
   });
 
 test('a real delegated teammate uses the board and reports back without becoming a second ACP user',

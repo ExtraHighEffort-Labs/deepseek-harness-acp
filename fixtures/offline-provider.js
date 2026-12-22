@@ -142,7 +142,7 @@ export async function apply(ctx) {
       }
       const previous = messages.slice(0, index).findLast(m => m.role === 'user' && m.source.kind === 'user');
       const probe = text === 'probe-team-tools' ? tools.map(tool => tool.name).filter(name =>
-        /^(team_task_|subagent|send_message|interrupt_agent|list_agents|wait_agent)/.test(name)).sort() :
+        /^(team_task_|subagent|send_message|interrupt_agent|list_agents|wait_agent|workflow)/.test(name)).sort() :
         text.startsWith('probe-instructions') ? seenInstructions({ messages, system, tools }) :
         text.startsWith('probe-input') ? await seenContent(messages[index], signal) :
         text.startsWith('probe-previous') ? await seenContent(previous, signal) : undefined;

@@ -2,7 +2,7 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
-## [Unreleased]
+## [0.0.102] - 2026-12-22
 
 ### Changed
 

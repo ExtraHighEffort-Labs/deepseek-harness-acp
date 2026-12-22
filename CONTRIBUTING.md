@@ -5,10 +5,10 @@ Thanks for helping improve **DeepSeek Harness ACP**!
 ## Prerequisites
 
 - **Node.js** `^24.22.3 || >=26.13.1` (on Windows x64, `npm ci` also installs a local Node `24.24.0` runtime under `node_modules/node-win-x64/bin/node.exe`).
-- **DeepSeek Harness** `0.3.x` (tested with `0.3.0-rc.2`):
+- **DeepSeek Harness** `0.3.x` (tested with `0.3.0-rc.2` and `0.3.0-rc.4`):
 
   ```bash
-  npm install -g @deepseek-ai/dsh@0.3.0-rc.2
+  npm install -g @deepseek-ai/dsh@0.3.0-rc.4
   ```
 
 ## Local setup & tests
@@ -39,13 +39,13 @@ npm test -- test/v2-session.test.js
 
 ### Continuous integration
 
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the same offline suite on Windows, macOS and Linux (Node 24, plus Node 26 on Linux) for every push to `main` and every pull request. It installs the Harness build named by `DSH_VERSION` and runs package checks (`npm pack` contents, CLI flags, syntax).
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the same offline suite on Windows, macOS and Linux (Node 24, plus Node 26 on Linux) for every push to `main` and every pull request. It installs the Harness build named by `DSH_VERSION`, repeats the suite on Linux with the oldest supported build (`DSH_MIN_VERSION`), and runs package checks (`npm pack` contents, CLI flags, syntax).
 - [`.github/workflows/harness-canary.yml`](.github/workflows/harness-canary.yml) runs daily against `@deepseek-ai/dsh@next` with `DSH_ACP_ALLOW_UNTESTED_DSH=1`. A failure there means a newer Harness build changed something the adapter depends on. Fix it before users upgrade. You can also start it manually with another dist-tag.
 
 ## Guidelines
 
 - **Never commit credentials, API keys, tokens, or personal machine paths.**
-- **Verify Harness contracts before bumping `DSH_VERSION`:** [src/installation.js](src/installation.js) accepts `@deepseek-ai/dsh` from `DSH_VERSION` up to `0.3.x` (`>=0.3.0-rc.2 <0.4.0-0`) and checks that every internal Harness package the adapter loads (the `HARNESS_CONTRACT` list) still resolves from the install. Raise `DSH_VERSION` only after verifying the adapter against the new build.
+- **Verify Harness contracts before bumping `DSH_VERSION`:** [src/installation.js](src/installation.js) accepts `@deepseek-ai/dsh` from `DSH_MIN_VERSION` up to `0.3.x` (`>=0.3.0-rc.2 <0.4.0-0`) and checks that every internal Harness package the adapter loads (the `HARNESS_CONTRACT` list) still resolves from the install. Raise `DSH_VERSION` only after verifying the adapter against the new build. Raise `DSH_MIN_VERSION` only when the adapter stops working on the older build, because users on that build are then refused.
 - **Keep stdout clean:** When invoked without flags, `src/cli.js` speaks newline-delimited JSON-RPC over stdio. Never write logs or diagnostics to `stdout`.
 - **Keep line endings LF:** This repository enforces LF line endings via `.gitattributes`.
 - **Add or update isolated tests** in `test/` for any behavioral change and verify `npm test` passes before opening a PR.

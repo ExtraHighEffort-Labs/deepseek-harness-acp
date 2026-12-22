@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -7,8 +8,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 import { environment, offline, scratch } from '../fixtures/isolated.js';
-import { log, redact } from '../src/log.js';
+import { v2 } from '../fixtures/v2-client.js';
+import { lineScrubber, log, redact } from '../src/log.js';
 
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
@@ -237,6 +240,119 @@ test('logging failures never throw, never create parent folders, and disable log
   for (let i = 0; i < 5; i++) assert.doesNotThrow(() => fresh.log.info('failure/test', { i }));
   assert.equal(existsSync(join(dir, 'missing')), false);
   assert.equal(fresh.log.enabled, false);
+});
+
+// What is left of a text that comes line by line.
+function scrubbed(text, maxLines = 200, maxSize = 64 * 1024) {
+  const out = [];
+  const scrubber = lineScrubber(line => out.push(line), maxLines, maxSize);
+  for (const line of text.split('\n')) scrubber.add(line);
+  scrubber.end();
+  return out.join('\n');
+}
+
+test('no line of a private key is left, however a program prints it', () => {
+  const privateKey = (type, options, format, encrypted) => generateKeyPairSync(type, { ...options,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: format, format: 'pem', ...(encrypted && { cipher: 'aes-256-cbc', passphrase: 'test' }) },
+  }).privateKey;
+  const each = prefix => key => key.replace(/^(?=.)/gm, prefix);
+  const shapes = [key => key, each('    '), each('[mcp] '), each('2026-01-01T00:00:00Z INFO '), each('  | '),
+    key => inspect({ tls: { key, list: [key] } }), key => JSON.stringify({ pem: key }, null, 2),
+    key => 'pem: |\n' + each('  ')(key), key => key + key];
+  for (const [type, options, format] of [['rsa', { modulusLength: 2048 }, 'pkcs8'], ['rsa', { modulusLength: 2048 }, 'pkcs1'],
+    ['ec', { namedCurve: 'P-256' }, 'sec1'], ['ed25519', {}, 'pkcs8']]) {
+    for (const encrypted of [false, true]) {
+      const key = privateKey(type, options, format, encrypted);
+      const body = key.split('\n').filter(line => line && !line.startsWith('-----'));
+      for (const shape of shapes) {
+        const out = scrubbed('visible-0\n' + shape(key) + '\nError: visible-1\n    at visible-2');
+        for (const line of body) assert.ok(!out.includes(line), format + ' ' + shape + '\n' + out);
+        for (const i of [0, 1, 2]) assert.ok(out.includes('visible-' + i), format + ' ' + shape + '\n' + out);
+      }
+    }
+  }
+});
+
+test('a line that only looks like the start of a secret does not hide the lines after it', () => {
+  const rest = 'TypeError: first cause\n    at frame (a.js:1:1)\n\nplain words\nError: second cause';
+  for (const line of ['a key starts with -----BEGIN PRIVATE KEY-----', 'sync failed: {"token": "abc...', 'const token = {',
+    'Rejected cookie:', 'Failed to refresh token:']) {
+    const out = scrubbed(line + '\n' + rest);
+    for (const text of rest.split('\n')) assert.ok(out.includes(text), line + ' -> ' + out);
+  }
+  // What was kept back is still checked, and a real key can follow.
+  const out = scrubbed('needs -----BEGIN PRIVATE KEY-----\nplain words\n"cookies": [\n  "sid=zz1"\n]\npassword=zz2\n' +
+    '-----BEGIN PRIVATE KEY-----\nzz3\n-----END PRIVATE KEY-----\nlast words');
+  assert.doesNotMatch(out, /zz/);
+  assert.match(out, /plain words[^]*last words/);
+  // The limits, in lines and in characters.
+  const many = Array.from({ length: 50 }, (_, i) => '"zz' + i + '",').join('\n');
+  assert.equal(scrubbed('token: [\n' + many, 10), 'token: [redacted]\n' + many.split('\n').slice(9).join('\n'));
+  assert.match(scrubbed('token: [\n' + many, 200, 100), /"zz49"/);
+  assert.doesNotMatch(scrubbed('token: [\n' + many), /zz/);
+});
+
+test('a secret that the worker prints over several lines stays out of the log, and the rest is kept', { timeout: 60_000 }, async t => {
+  const dir = await tempDir(t);
+  const file = join(dir, 'acp.log');
+  const c = await v2(t, [], undefined, { DSH_ACP_LOG: file });
+  const body = Array.from({ length: 30 }, (_, i) => 'zzKEY' + i + 'x'.repeat(50));
+  const key = (kind, ...lines) => ['-----BEGIN ' + kind + '-----', ...lines, '-----END ' + kind + '-----'];
+  const text = [
+    'visible-0', ...key('PRIVATE KEY', ...body), 'visible-1',
+    // An encrypted key has an empty line below its headers.
+    'read ' + key('RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED', '', ...body).join('\r\n') + ' visible-2',
+    'headers: { "set-cookie": [', '  "sid=zzCOOKIE1; Path=/",', '  "last=zzCOOKIE2"', '], "status": "visible-3" }',
+    'credentials: {', '  user: "zzUSER",', '  nested: { value: "zz}VALUE" }', '}, visible-4',
+    'password:', '', '  zzPASSWORD', 'visible-5',
+    'token: "zzTOKEN1', 'zzTOKEN2" visible-6',
+    // The source line above a stack trace. Its bracket never closes, and an empty line ends it.
+    'const token = {', '              ^', '', 'Error: visible-7', '    at visible-8',
+    // An error starts a new message, whatever the line above it left open.
+    'Error: a key starts with -----BEGIN PRIVATE KEY-----', 'TypeError: visible-11', '    at visible-12',
+    'sync failed: {"token": "zzCUT', 'dsh: Error: visible-13', 'Rejected cookie:', 'Error: visible-14',
+    // Only named, so what follows is no key. The next one is, as Node prints a string.
+    'expected -----BEGIN PRIVATE KEY-----', 'plain words visible-15',
+    "key: '-----BEGIN PRIVATE KEY-----\\n' +", "  '" + body.join("\\n' +\n  '") + "\\n' +", "  'zzTAIL=\\n' +",
+    "  '-----END PRIVATE KEY-----\\n', visible-16",
+    // Longer than a line in the log, and closed on the same line.
+    '{"token":["' + 'zzLONG'.repeat(1000) + '"],"next":"visible-9"}', 'visible-10',
+  ].join('\n') + '\n';
+  await c.turn(2, 'stderr ' + JSON.stringify(text));
+  // A line that is cut in the log, and one that is too long to wait for its end.
+  await c.turn(4, 'stderr ' + JSON.stringify('y'.repeat(3000) + '\r\n' + 'y'.repeat(100_000) + ' zzREST\r\nvisible-17\r\n'));
+  // A key without its end.
+  await c.turn(3, 'stderr ' + JSON.stringify('cut -----BEGIN PRIVATE KEY-----\n' + body.join('\n') + '\nzzLAST'));
+  await c.shutdown();
+
+  const entries = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const lines = entries.filter(entry => entry.event === 'worker/stderr').map(entry => entry.line);
+  const all = lines.join('\n');
+  assert.doesNotMatch(all, /zz/);
+  for (let i = 0; i <= 17; i++) assert.match(all, new RegExp('visible-' + i + '\\b'));
+  assert.ok(lines.includes('cut [redacted]'), all);
+  assert.deepEqual(lines.filter(line => line.startsWith('y')).map(line => line.length), [2000, 2000]);
+  assert.ok(lines.every(line => line.length <= 2000 && !/[\r\n]/.test(line)), all);
+});
+
+test('worker stderr in the log is limited, also when a key never ends', { timeout: 60_000 }, async t => {
+  const dir = await tempDir(t);
+  const file = join(dir, 'acp.log');
+  const c = await v2(t, [], undefined, { DSH_ACP_LOG: file });
+  const many = (name, count) => Array.from({ length: count }, (_, i) => name + i).join('\n') + '\n';
+  await c.turn(2, 'stderr ' + JSON.stringify('-----BEGIN PRIVATE KEY-----\n' + many('zzKEY', 150)));
+  await c.turn(3, 'stderr ' + JSON.stringify(many('later', 500)));
+  await c.shutdown();
+
+  const entries = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const lines = entries.filter(entry => entry.event === 'worker/stderr').map(entry => entry.line);
+  assert.doesNotMatch(lines.join('\n'), /zz/);
+  // The lost end hides some lines, but not everything after it.
+  assert.ok(lines.includes('later100'), lines.slice(0, 5).join());
+  assert.equal(lines.filter(line => line === '[truncated]').length, 1);
+  assert.equal(lines.at(-1), '[truncated]');
+  assert.equal(lines.length, 201);
 });
 
 test('server stdout stays pure JSON-RPC when logging is enabled', { timeout: 30_000 }, async t => {

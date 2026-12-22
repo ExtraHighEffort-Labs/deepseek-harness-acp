@@ -2,13 +2,18 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { fromHarness } from './installation.js';
-import { log, redact } from './log.js';
+import { lineScrubber, log } from './log.js';
 import { admitRoute } from './v2/auth/billing.js';
 
 export const MODEL = 'deepseek-flash';
 
 const refusedPrompt = () => RequestError.invalidParams(undefined,
   'Harness cannot use this system prompt, because its own configuration has a complete one.');
+
+export const refusedEnv = ({ name, home }) => new RequestError(-32603,
+  'Harness cannot start, because the .env file in ' + (home ? 'the Harness home' : 'this folder') + ' sets ' + name +
+  ', which it does not accept there. Remove that line and start a new session. If Harness needs the setting, ' +
+  'add it to the environment of this agent instead.');
 
 // One SDK process per active ACP session. Harness fixes its workspace and
 // provider at initialize, so changing cwd on a shared process is unsafe.
@@ -48,14 +53,14 @@ export class Harness {
       stdio: ['pipe', 'pipe', watchStderr ? 'pipe' : 'ignore', 'ipc'],
     });
     log.info('worker/spawn', {
-      sessionId: this.#sessionId, pid: child.pid, v2: !!config, questions: !!config && questions,
+      sessionId: this.#sessionId, workerPid: child.pid, v2: !!config, questions: !!config && questions,
       teamwork: config?.teamwork === true,
     });
     if (watchStderr && child.stderr) this.#watchStderr(child);
     const rpc = this.#rpc = new JsonRpcLineTransport(child.stdout, child.stdin);
     this.#closed = new Promise(resolve => child.once('close', (code, signal) => {
       log.info('worker/exit', {
-        sessionId: this.#sessionId, pid: child.pid, code, signal, expected: !!this.#closing,
+        sessionId: this.#sessionId, workerPid: child.pid, code, signal, expected: !!this.#closing,
       });
       rpc.close();
       for (const control of this.#controls.values()) control.reject(new Error('Worker closed'));
@@ -73,7 +78,7 @@ export class Harness {
       } else control.resolve(reply.result);
     });
     child.on('error', error => {
-      log.error('worker/error', error, { sessionId: this.#sessionId, pid: child.pid });
+      log.error('worker/error', error, { sessionId: this.#sessionId, workerPid: child.pid });
       rpc.close();
     });
     child.stdin.on('error', () => rpc.close());
@@ -100,13 +105,14 @@ export class Harness {
     rpc.start();
 
     const signal = AbortSignal.timeout(30_000);
-    const pid = child.pid;
+    const workerPid = child.pid;
     let ready;
     try {
       [ready] = await Promise.race([
         once(child, 'message', { signal }),
         this.#closed.then(() => { throw new Error('Harness exited during startup'); }),
       ]);
+      if (ready?.type === 'refused-env') throw refusedEnv(ready);
       if (ready?.type !== 'ready' || !['deepseek-account', 'deepseek-official'].includes(ready.provider)) {
         throw new Error('Missing live plugin or unknown model route');
       }
@@ -120,7 +126,7 @@ export class Harness {
     } catch (error) {
       const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
       log.error('worker/startup-failed', error, {
-        sessionId: this.#sessionId, pid, ...(timeout && { reason: 'timeout' }),
+        sessionId: this.#sessionId, workerPid, ...(timeout && { reason: 'timeout' }),
         ...(ready?.provider && { provider: ready.provider }),
       });
       throw error;
@@ -131,25 +137,24 @@ export class Harness {
   // log so a failed worker can be understood without the client seeing it.
   #watchStderr(child) {
     const sessionId = this.#sessionId;
-    const pid = child.pid;
+    const workerPid = child.pid;
     const maxLine = 2000;
     const maxLines = 200;
+    // The most that waits for the end of a line, or of a secret over several lines.
+    const maxHeld = 64 * 1024;
     let pending = '';
     let skipping = false;
     let lines = 0;
     let marked = false;
-    const emit = raw => {
-      if (lines >= maxLines) {
-        if (!marked) {
-          marked = true;
-          log.warn('worker/stderr', { sessionId, pid, line: '[truncated]', truncated: true });
-        }
-        return;
+    const scrubber = lineScrubber(text => {
+      for (const line of text.split('\n')) {
+        if (marked) return;
+        marked = lines++ >= maxLines;
+        log.warn('worker/stderr', { sessionId, workerPid,
+          ...(marked ? { line: '[truncated]', truncated: true } : { line: line.slice(0, maxLine) }) });
       }
-      lines++;
-      const text = redact(raw);
-      log.warn('worker/stderr', { sessionId, pid, line: text.length > maxLine ? text.slice(0, maxLine) : text });
-    };
+    }, maxLines, maxHeld);
+    const emit = raw => { if (!marked) scrubber.add(raw); };
     child.stderr.setEncoding('utf8');
     child.stderr.on('error', () => {});
     child.stderr.on('data', chunk => {
@@ -166,16 +171,17 @@ export class Harness {
         emit(text.slice(0, at).replace(/\r$/, ''));
         text = text.slice(at + 1);
       }
-      if (!skipping && text.length > maxLine) {
-        emit(text.slice(0, maxLine));
+      if (!skipping && text.length > maxHeld) {
+        emit(text.slice(0, maxHeld));
         skipping = true;
         text = '';
       }
       pending = text;
     });
     child.stderr.on('end', () => {
-      if (pending && !skipping) emit(pending.replace(/\r$/, ''));
+      if (pending) emit(pending.replace(/\r$/, ''));
       pending = '';
+      scrubber.end();
     });
   }
 
@@ -229,7 +235,7 @@ export class Harness {
       return await control.promise;
     } catch (error) {
       log.error(error?.timeout ? 'worker/control-timeout' : 'worker/control-failed', entry.summary ?? error, {
-        sessionId: this.#sessionId, pid: this.#child?.pid, action,
+        sessionId: this.#sessionId, workerPid: this.#child?.pid, action,
       });
       throw error;
     } finally {
@@ -239,7 +245,10 @@ export class Harness {
   }
 
   async run(turn, contentBlocks) {
-    await this.#startup;
+    // A prompt cancelled during the start ends at once. The start goes on for the next one.
+    const stopped = Promise.withResolvers();
+    turn.signal.addEventListener('abort', stopped.resolve, { once: true });
+    if (!turn.signal.aborted) await Promise.race([this.#startup, stopped.promise]);
     if (turn.signal.aborted) return;
     this.#active = turn;
     const sessionId = this.#sessionId;

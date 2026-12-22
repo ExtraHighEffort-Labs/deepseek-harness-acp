@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { DSH_VERSION, installation } from '../src/installation.js';
+import { fileURLToPath } from 'node:url';
+import { DSH_MIN_VERSION, DSH_VERSION, installation } from '../src/installation.js';
 import { root, start } from '../fixtures/client.js';
 
-test('matches the installed Harness version and refuses a different release', async t => {
+const slow = new URL('../fixtures/slow-start.js', import.meta.url);
+
+test('runs on a tested Harness version and refuses an unsupported release', async t => {
   const actual = JSON.parse(await readFile(installation(), 'utf8'));
   assert.equal(actual.name, '@deepseek-ai/dsh');
-  assert.equal(actual.version, DSH_VERSION);
+  // The daily canary tries a newer build on purpose. Every other test decides whether that one works.
+  if (process.env.DSH_ACP_ALLOW_UNTESTED_DSH !== '1') {
+    assert.ok([DSH_VERSION, DSH_MIN_VERSION].includes(actual.version), actual.version + ' is not a tested version');
+  }
   await mkdir(root, { recursive: true });
   const dir = await mkdtemp(join(root, 'version-'));
   const original = process.env.DSH_ACP_ROOT;
@@ -94,6 +100,32 @@ test('real SDK, live deltas, native read, permissions, cancellation and second t
   assert.equal((await next()).error.code, -32002);
 });
 
+test('a prompt cancelled while Harness starts ends at once and keeps its session', { timeout: 35_000 }, async t => {
+  const log = join(await mkdtemp(join(root, 'log-')), 'acp.log');
+  t.after(() => rm(dirname(log), { recursive: true, force: true, maxRetries: 3 }));
+  const { next, prompt, cancel, home, dir } = await start(t, 1, [], undefined, true, { DSH_ACP_LOG: log });
+  const until = join(dir, 'start-now');
+  const patch = join(home, 'cordis.patch.yml');
+  await writeFile(patch, JSON.stringify([...JSON.parse(await readFile(patch, 'utf8')),
+    { insert: [{ id: 'slow-start', name: fileURLToPath(slow), config: { until } }] }]));
+  prompt(2, 'early');
+  cancel();
+  // Harness can't have started yet.
+  assert.deepEqual(await next(), { jsonrpc: '2.0', id: 2, result: { stopReason: 'cancelled' } });
+  prompt(3, 'later');
+  await writeFile(until, '');
+  assert.equal((await next()).params?.update.content.text, 'Answer ');
+  assert.equal((await next()).params.update.content.text, 'later');
+  assert.deepEqual((await next()).result, { stopReason: 'end_turn' });
+  // The log names both processes: the one that wrote the entry, and the worker it is about.
+  const entries = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const spawned = entries.filter(({ event }) => event === 'worker/spawn');
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].pid, entries.find(({ event }) => event === 'adapter/start').pid);
+  assert.ok(Number.isInteger(spawned[0].workerPid));
+  assert.notEqual(spawned[0].workerPid, spawned[0].pid);
+});
+
 test('Harness asks before granting a file write and never reuses a one-time grant', { timeout: 35_000 }, async t => {
   const { send, next, prompt, cwd } = await start(t);
   for (const [i, optionId] of ['reject-once', 'allow-once', 'reject-once'].entries()) {
@@ -145,6 +177,44 @@ test('cancels during startup, keeps context between prompts and suppresses raw m
   assert.match(error.error.message, /dsh web/);
   assert.doesNotMatch(JSON.stringify(error), /private-test-detail/);
 });
+
+for (const version of [2, 1]) {
+  test('a .env file that Harness refuses is named to a v' + version + ' client, without its value', { timeout: 60_000 }, async t => {
+    const { send, next, cwd, home } = await start(t, version, [], undefined, false);
+    let id = 0;
+    // Skips updates, and returns the reply.
+    const call = async (method, params) => {
+      send({ id: ++id, method, params });
+      for (;;) {
+        const message = await next();
+        if (message.id === id && !message.method) return message;
+      }
+    };
+    const ask = async () => {
+      const { result } = await call('session/new', { cwd, mcpServers: [] });
+      return call('session/prompt', { sessionId: result.sessionId, prompt: [{ type: 'text', text: 'hello' }] });
+    };
+    for (const [folder, name, place, line = name + '=private-test-value'] of [
+      [cwd, 'NODE_EXTRA_CA_CERTS', /this folder/], [cwd, 'http_proxy', /this folder/], [home, 'NODE_OPTIONS', /Harness home/],
+      [cwd, 'BASH_FUNC_run%%', /this folder/],
+      // Without its "=", the value counts as a part of the name.
+      [cwd, 'DSH_TOKEN', /this folder/, 'DSH_TOKEN private-test-value=='],
+    ]) {
+      const file = join(folder, '.env');
+      await writeFile(file, 'PORT=3000\n' + line + '\n');
+      const { error } = await ask();
+      assert.equal(error?.code, -32603, JSON.stringify(error));
+      assert.ok(error.message.includes(name), error.message);
+      assert.match(error.message, place);
+      assert.ok(!JSON.stringify(error).includes('private-test-value'), JSON.stringify(error));
+      assert.ok(!JSON.stringify(error).includes('fixture repo'), 'No local path: ' + JSON.stringify(error));
+      await rm(file);
+    }
+    // An ordinary file is fine, and nothing of the refused ones stays behind.
+    await writeFile(join(cwd, '.env'), 'PORT=3000\n');
+    assert.equal((await ask()).error, undefined);
+  });
+}
 
 test('closing one active session withdraws its request without disturbing another workspace', { timeout: 45_000 }, async t => {
   const { send, next, prompt, cwd, sessionId } = await start(t);

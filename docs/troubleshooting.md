@@ -35,13 +35,13 @@ To turn logging off again, remove the row or start a new thread without the vari
 Each line is one JSON object:
 
 ```json
-{"time":"2026-01-01T12:00:00.000Z","pid":12345,"level":"info","event":"adapter/start","version":"0.0.101","node":"v24.24.0","platform":"win32","arch":"x64"}
+{"time":"2026-01-01T12:00:00.000Z","pid":12345,"level":"info","event":"adapter/start","version":"0.0.102","node":"v24.24.0","platform":"win32","arch":"x64"}
 ```
 
 Logged events include:
 
 - Adapter start and stop, Node runtime, platform and architecture.
-- Worker spawn and exit (session id, pid, code, signal, whether the close was expected).
+- Worker spawn and exit (session id, `workerPid`, code, signal, whether the close was expected). `pid` is always the process that wrote the entry.
 - Worker startup failures with their real reason, such as a timeout, missing live plugin/model route, unexpected runtime, or billing route refusal.
 - Worker stderr lines (redacted, capped at 2,000 characters per line and about 200 lines per worker) and control timeouts or failures with the worker's error summary.
 - Session failures where the client only receives a generic message: open, setup, configuration, turn failures, session index storage failures and title sync warnings.
@@ -50,6 +50,7 @@ The log never contains prompt text, the client's system prompt, MCP server envir
 
 - API-key-like strings (`sk-...`), GitHub, GitLab, Slack and npm tokens, `Bearer ...` tokens, JWT-like tokens, private key files and the user name and password in a URL become `[redacted]`.
 - So does the value after any name that ends like a credential: `api_key`, `token`, `secret`, `password`, `authorization`, `cookie` and similar, with any prefix (`access_token`, `x-api-key`, `DEEPSEEK_API_KEY`) and in quoted JSON such as `"apiKey":"..."`.
+- Worker stderr lines are kept back while such a secret goes on over several lines, as in a key file or a list of cookies, and then written with the secret removed. This stops after 200 lines or 64 KiB. Outside a key file, an empty line or the start of an error also ends it, so that a stray bracket does not hide the reason for a failure. A secret that goes on after that can still leave a part of itself in the log.
 - Any field with such a name, and any field named `headers` or `env`, is dropped whole, whatever its value looks like.
 - Strings longer than 4,000 characters are truncated, error stacks keep at most 20 lines, and error causes are included only to three levels deep.
 
@@ -78,7 +79,7 @@ Each check prints one line: `OK`, `WARN` or `FAIL`. `WARN` marks something optio
 Checks:
 
 1. **node** — whether the running Node version is supported (`^24.22.3 || >=26.13.1`).
-2. **harness** — which `@deepseek-ai/dsh` build the adapter would use and where. A later `0.3.x` build than the tested `0.3.0-rc.2` shows `WARN` (untested); no usable build shows `FAIL` with each candidate location and why it was refused.
+2. **harness** — which `@deepseek-ai/dsh` build the adapter would use and where. A `0.3.x` build other than the tested `0.3.0-rc.2` and `0.3.0-rc.4` shows `WARN` (untested); no usable build shows `FAIL` with each candidate location and why it was refused.
 3. **harness-home** — the resolved Harness home and whether the adapter folder exists there.
 4. **billing** — whether the account-only billing marker exists and whether the API-key override is set.
 5. **sign-in** — whether a DeepSeek account or an allowed saved API key is available. It only reads status; it does not open a session or call a model.
@@ -88,6 +89,14 @@ Checks:
 9. **logging** — whether `DSH_ACP_LOG` is set to a usable absolute path whose parent folder exists and is writable.
 
 Doctor output contains only statuses, paths and versions, never credentials or secrets. It does not change your sign-in, history or billing marker.
+
+## A Session Does Not Open Because of a .env File
+
+Harness reads the `.env` file of the project folder and the one in the Harness home. It refuses to start if either sets a name that decides how a program starts or reaches the network, such as `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS`, `PATH`, `EDITOR`, or anything that begins with `DSH_`. Proxy settings such as `HTTP_PROXY` are refused in a project folder only. The error names the setting and the file:
+
+> Harness cannot start, because the .env file in this folder sets NODE_OPTIONS, which it does not accept there.
+
+Remove that line and start a new session. If Harness needs the setting, add it to the **Environment** section of your T3 provider. If your project needs it in a file, use one with another name, such as `.env.local`, which Harness does not read.
 
 ## Filing an Issue
 

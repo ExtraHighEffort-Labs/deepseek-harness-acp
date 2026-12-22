@@ -16,13 +16,15 @@ const secretPatterns = [
   /(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+/i,
 ];
 
-test('doctor prints one line per check and an exit code consistent with failures', { timeout: 90_000 }, async t => {
+// Runs --doctor in an empty Harness home, with this .env file in it.
+async function doctor(t, dotenv) {
   await mkdir(scratch, { recursive: true });
   const dir = await mkdtemp(join(scratch, 'doctor-'));
   const [home, temp] = ['.dsh', 'temp'].map(name => join(dir, name));
   await mkdir(home);
   await mkdir(temp);
   await writeFile(join(home, 'cordis.patch.yml'), JSON.stringify(offline));
+  if (dotenv) await writeFile(join(home, '.env'), dotenv);
   const env = environment({ dir, home, temp });
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
@@ -37,9 +39,13 @@ test('doctor prints one line per check and an exit code consistent with failures
   clearTimeout(guard);
 
   const output = Buffer.concat(stdout).toString();
-  const lines = output.trim().split('\n');
-  assert.equal(lines.length, checks.length, output);
   assert.equal(Buffer.concat(stderr).toString(), '');
+  return { code, output, lines: output.trim().split('\n') };
+}
+
+test('doctor prints one line per check and an exit code consistent with failures', { timeout: 90_000 }, async t => {
+  const { code, output, lines } = await doctor(t);
+  assert.equal(lines.length, checks.length, output);
   const found = [];
   for (const line of lines) {
     const match = /^(OK|WARN|FAIL) +(\S+) {2}/.exec(line);
@@ -55,4 +61,11 @@ test('doctor prints one line per check and an exit code consistent with failures
   else assert.ok(worker.replace(/^(OK|WARN|FAIL) +worker  /, '').length > 0);
 
   for (const pattern of secretPatterns) assert.doesNotMatch(output, pattern);
+});
+
+test('doctor names a setting in the .env file of the Harness home that Harness refuses', { timeout: 90_000 }, async t => {
+  const { code, output, lines } = await doctor(t, 'NODE_EXTRA_CA_CERTS=private-test-value\n');
+  assert.equal(code, 1, output);
+  assert.match(lines.find(line => /^FAIL +worker /.test(line)) ?? output, /Harness home sets NODE_EXTRA_CA_CERTS/);
+  assert.ok(!output.includes('private-test-value'), output);
 });

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { start } from './client.js';
 
-export async function v2(t, servers, existing) {
-  const client = await start(t, 2, servers, existing?.dir, !existing);
+export async function v2(t, servers, existing, extra) {
+  const client = await start(t, 2, servers, existing?.dir, !existing, extra);
   const { next, send, cwd } = client;
   const sessionId = existing?.sessionId ?? client.sessionId;
   const children = new Set();

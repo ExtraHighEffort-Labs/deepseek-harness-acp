@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { nodeSupported } from './cli-info.js';
+import { refusedEnv } from './harness.js';
 import { fullyQualified } from './input.js';
 import { DSH_VERSION, installationInfo } from './installation.js';
 import { redact } from './log.js';
@@ -65,6 +66,7 @@ function workerProvider(manifest, env) {
     child.once('close', () => fail(new Error('Worker exited before ready')));
     child.once('exit', () => fail(new Error('Worker exited before ready')));
     child.on('message', message => {
+      if (message?.type === 'refused-env') fail(refusedEnv(message));
       if (settled || message?.type !== 'ready') return;
       settled = true;
       clearTimeout(timer);

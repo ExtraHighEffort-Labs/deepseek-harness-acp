@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { root } from '../fixtures/client.js';
 import {
-  DSH_VERSION, HARNESS_CONTRACT, InstallationError, compareVersions, findInstallation,
+  DSH_MIN_VERSION, DSH_VERSION, HARNESS_CONTRACT, InstallationError, compareVersions, findInstallation,
   installation, installationInfo, versionInRange,
 } from '../src/installation.js';
 
@@ -64,7 +64,7 @@ test('semver order follows §11', () => {
 });
 
 test('the supported range is the tested 0.3 line up to 0.4.0-0', () => {
-  for (const version of ['0.3.0-rc.2', '0.3.0-rc.10', '0.3.0', '0.3.1', '0.3.99']) {
+  for (const version of [DSH_MIN_VERSION, DSH_VERSION, '0.3.0-rc.10', '0.3.0', '0.3.1', '0.3.99']) {
     assert.equal(versionInRange(version), true, version);
   }
   for (const version of [
@@ -121,7 +121,7 @@ test('an incomplete package root is refused with the missing package name', asyn
   });
 });
 
-test('installationInfo reports the selected build and whether it is the tested one', async t => {
+test('installationInfo reports the selected build and whether it is a tested one', async t => {
   saveEnv(t, ['DSH_ACP_ROOT', 'DSH_ACP_ALLOW_UNTESTED_DSH']);
   delete process.env.DSH_ACP_ALLOW_UNTESTED_DSH;
   const tested = await fakePackage(t, DSH_VERSION);
@@ -134,6 +134,11 @@ test('installationInfo reports the selected build and whether it is the tested o
     tested: true,
   });
   assert.equal(installation(), exact.manifest);
+
+  // An upgrade of the adapter must not refuse a Harness that still works.
+  process.env.DSH_ACP_ROOT = await fakePackage(t, DSH_MIN_VERSION);
+  assert.equal(installationInfo().version, DSH_MIN_VERSION);
+  assert.equal(installationInfo().tested, true);
 
   const patch = await fakePackage(t, '0.3.1');
   process.env.DSH_ACP_ROOT = patch;
@@ -171,6 +176,7 @@ test('incompatible installation messages are client-safe and name what was found
     assert.ok(error instanceof InstallationError);
     assert.match(error.message, /^Incompatible dsh version: found @deepseek-ai\/dsh 0\.4\.1/);
     assert.match(error.message, /this adapter supports 0\.3\.0-rc\.2 up to 0\.3\.x/);
+    assert.ok(error.message.includes('Install @deepseek-ai/dsh@' + DSH_VERSION), error.message);
     assert.match(error.message, /DSH_ACP_ALLOW_UNTESTED_DSH=1/);
     assert.ok(!error.message.includes(dir));
     assert.ok(!error.message.includes(root));

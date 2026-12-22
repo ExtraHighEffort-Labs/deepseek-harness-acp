@@ -17,3 +17,14 @@
 # A workflow script starts subagents too.
 - id: tool-workflow
   disabled: true
+# Harness can start a turn after the reply, to continue a goal or to report a
+# finished background command. ACP has no prompt for such a turn, so the client
+# would not show it and could not stop it. No goal is offered or continued here,
+# and a background result waits for the next prompt.
+- id: tool-goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: tool-jobs
+  config:
+    completionDelivery: quiet

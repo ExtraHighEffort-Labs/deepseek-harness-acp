@@ -165,13 +165,15 @@ export class Transcript {
     const { toolCallId } = call.tool;
     if (call.detail?.diff) content.push(call.detail.diff);
     const terminal = call.detail?.terminal;
-    if (terminal || call.terminal) {
+    const { saved } = call;
+    if (terminal || call.terminal || saved) {
       const term = call.terminal ?? this.#terminal(call);
       if (terminal?.detached && term.jobId && !term.exited) {
         term.background = true;
         this.#changed();
       } else {
-        term.complete(terminal?.exitStatus ?? {}, call.detail?.output ?? rawOutput, terminal?.cwd);
+        term.complete(saved?.exitStatus ?? terminal?.exitStatus ?? {},
+          saved?.output ?? call.detail?.output ?? rawOutput, terminal?.cwd);
         this.#jobs.delete(term.jobId);
       }
       if (terminal && !terminal.detached) content.length = 0;
@@ -187,7 +189,8 @@ export class Transcript {
     this.#end(call, { status: stopped ? 'cancelled' : failed ? 'failed' : status, rawOutput });
   }
 
-  event({ type, data, surfaceOp, seq }, cancelled = false) {
+  // `saved` is only on a replayed call whose command was stopped or ran in the background.
+  event({ type, data, surfaceOp, seq, saved }, cancelled = false) {
     if (surfaceOp && surfaceOp !== 'append') return;
     switch (type) {
       case 'step/start':
@@ -206,7 +209,7 @@ export class Transcript {
       }
       case 'tool/call': {
         const tool = describeTool(this.#cwd, data, data.callId + ':' + seq);
-        const call = { tool, stops: this.#cancelled.has(seq) ? 1 : 0 };
+        const call = { tool, saved, stops: this.#cancelled.has(seq) ? 1 : 0 };
         this.#calls.set(data.callId, call);
         this.#patch(call, tool);
         if (tool.name === 'exit_plan_mode' && typeof tool.rawInput.plan === 'string') {

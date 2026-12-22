@@ -157,6 +157,8 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 
 - Only shell commands can be [cancelled individually](https://agentclientprotocol.com/protocol/v2/tool-calls#cancelling-tool-calls); file edits, searches, and MCP calls cancel with the turn.
 - Cancellation is asynchronous — wait for the final tool/turn status. Commands that finish before cancellation takes effect remain `completed` or `failed`, and partial side effects stay on disk.
+- A background command that finishes after the reply starts no new turn. The client shows its output and exit code, and the model gets the result with your next prompt.
+- Harness goals, which let the model continue by itself for many rounds, are not available through the adapter, because a client could neither show nor stop those rounds.
 - If a turn does not stop within 5 seconds, the adapter terminates that session's Harness worker (ending its background commands too).
 - When **Agent teamwork** is enabled, cancelling a submitted lead turn tears down the worker cleanly; the next prompt reopens the session in a fresh worker.
 

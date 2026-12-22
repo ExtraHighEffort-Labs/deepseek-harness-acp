@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { DSH_MIN_VERSION, DSH_VERSION, installation } from '../src/installation.js';
 import { root, start } from '../fixtures/client.js';
+
+const slow = new URL('../fixtures/slow-start.js', import.meta.url);
 
 test('runs on a tested Harness version and refuses an unsupported release', async t => {
   const actual = JSON.parse(await readFile(installation(), 'utf8'));
@@ -95,6 +98,32 @@ test('real SDK, live deltas, native read, permissions, cancellation and second t
   assert.deepEqual((await next()).result, {});
   prompt(9, 'gone');
   assert.equal((await next()).error.code, -32002);
+});
+
+test('a prompt cancelled while Harness starts ends at once and keeps its session', { timeout: 35_000 }, async t => {
+  const log = join(await mkdtemp(join(root, 'log-')), 'acp.log');
+  t.after(() => rm(dirname(log), { recursive: true, force: true, maxRetries: 3 }));
+  const { next, prompt, cancel, home, dir } = await start(t, 1, [], undefined, true, { DSH_ACP_LOG: log });
+  const until = join(dir, 'start-now');
+  const patch = join(home, 'cordis.patch.yml');
+  await writeFile(patch, JSON.stringify([...JSON.parse(await readFile(patch, 'utf8')),
+    { insert: [{ id: 'slow-start', name: fileURLToPath(slow), config: { until } }] }]));
+  prompt(2, 'early');
+  cancel();
+  // Harness can't have started yet.
+  assert.deepEqual(await next(), { jsonrpc: '2.0', id: 2, result: { stopReason: 'cancelled' } });
+  prompt(3, 'later');
+  await writeFile(until, '');
+  assert.equal((await next()).params?.update.content.text, 'Answer ');
+  assert.equal((await next()).params.update.content.text, 'later');
+  assert.deepEqual((await next()).result, { stopReason: 'end_turn' });
+  // The log names both processes: the one that wrote the entry, and the worker it is about.
+  const entries = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const spawned = entries.filter(({ event }) => event === 'worker/spawn');
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].pid, entries.find(({ event }) => event === 'adapter/start').pid);
+  assert.ok(Number.isInteger(spawned[0].workerPid));
+  assert.notEqual(spawned[0].workerPid, spawned[0].pid);
 });
 
 test('Harness asks before granting a file write and never reuses a one-time grant', { timeout: 35_000 }, async t => {

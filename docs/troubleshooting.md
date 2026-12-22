@@ -41,7 +41,7 @@ Each line is one JSON object:
 Logged events include:
 
 - Adapter start and stop, Node runtime, platform and architecture.
-- Worker spawn and exit (session id, pid, code, signal, whether the close was expected).
+- Worker spawn and exit (session id, `workerPid`, code, signal, whether the close was expected). `pid` is always the process that wrote the entry.
 - Worker startup failures with their real reason, such as a timeout, missing live plugin/model route, unexpected runtime, or billing route refusal.
 - Worker stderr lines (redacted, capped at 2,000 characters per line and about 200 lines per worker) and control timeouts or failures with the worker's error summary.
 - Session failures where the client only receives a generic message: open, setup, configuration, turn failures, session index storage failures and title sync warnings.

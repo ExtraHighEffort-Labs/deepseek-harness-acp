@@ -57,6 +57,7 @@ export async function apply(ctx) {
     return seen;
   }
 
+  let requests = 0;
   class ScriptedModel extends LlmAdapter {
     async resolveModel(provider, model) {
       const efforts = ['off', 'low', 'high', 'max'].map(id => ({ id, name: id }));
@@ -67,6 +68,7 @@ export async function apply(ctx) {
     }
 
     async *stream({ messages, system, signal, model, reasoningEffort, tools }) {
+      requests++;
       const index = messages.findLastIndex(m => m.role === 'user' && m.source.kind === 'user');
       const childTask = messages.findLastIndex(m => m.role === 'user' && m.source.kind === 'agent-message' &&
         m.content.some(b => b.text?.startsWith('team-fixture-')));
@@ -86,6 +88,8 @@ export async function apply(ctx) {
       if (text === 'auth-error') throw new LlmError('private-test-detail', 'ACCOUNT_TOKEN_INVALID');
       // What Harness and its plugins may print, as in: stderr "first\nsecond\n".
       if (text.startsWith('stderr ')) process.stderr.write(JSON.parse(text.slice(7)));
+      // A goal that the session already has, for example from another Harness app.
+      if (text === 'set-goal') ctx.get('goals').create(ctx.get('agents').list()[0], { objective: 'Keep going' });
       if (text === 'slow') {
         yield { type: 'text-delta', index: 0, text: 'started' };
         await delay(20_000, undefined, { signal });
@@ -145,6 +149,9 @@ export async function apply(ctx) {
       const previous = messages.slice(0, index).findLast(m => m.role === 'user' && m.source.kind === 'user');
       const probe = text === 'probe-team-tools' ? tools.map(tool => tool.name).filter(name =>
         /^(team_task_|subagent|send_message|interrupt_agent|list_agents|wait_agent|workflow)/.test(name)).sort() :
+        // Every model request so far, and the background results that reached the model.
+        text === 'probe-requests' ? { requests, notices: messages.filter(m => m.source?.kind === 'tool-jobs')
+          .map(m => m.content.map(block => block.text).join('')) } :
         text.startsWith('probe-instructions') ? seenInstructions({ messages, system, tools }) :
         text.startsWith('probe-input') ? await seenContent(messages[index], signal) :
         text.startsWith('probe-previous') ? await seenContent(previous, signal) : undefined;

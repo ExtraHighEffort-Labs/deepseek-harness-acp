@@ -83,6 +83,21 @@ test('v2 validates session scope, MCP transports, config tags, prompts and repla
   assert.deepEqual((await c.next()).result, { sessions: [] });
 });
 
+test('a client MCP server gets a name that Harness accepts, and the same one each time', () => {
+  const names = (...list) => mcpEntries(list.map(name => ({ ...stdio, name })), process.cwd()).map(({ name }) => name);
+  assert.deepEqual(names('local', 't3_code-1', 'n'.repeat(32)), ['local', 't3_code-1', 'n'.repeat(32)]);
+  assert.deepEqual(names('my server', ' (docs) v1.2 '), ['my-server', 'docs-v1-2']);
+  const hashed = [...names('my server', 'my.server', 'my-server'), ...names('n'.repeat(33)), ...names('文档'), ...names('--')];
+  assert.equal(hashed[2], 'my-server');
+  assert.equal(hashed[5], '--');
+  for (const [i, pattern] of [/^my-server-[a-f\d]{8}$/, /^my-server-[a-f\d]{8}$/, , /^n{23}-[a-f\d]{8}$/, /^server-[a-f\d]{8}$/].entries()) {
+    if (pattern) assert.match(hashed[i], pattern);
+  }
+  assert.equal(new Set(hashed).size, 6);
+  // The order of the client's list doesn't matter.
+  assert.deepEqual(names('my-server', 'my.server', 'my server'), [hashed[2], hashed[1], hashed[0]]);
+});
+
 test('v2 selects real model and effort options, presents native plan review and tracks mode changes', { timeout }, async t => {
   const c = await v2(t);
   assert.deepEqual(c.options.map(o => [o.configId, o.currentValue]),
@@ -118,15 +133,21 @@ test('v2 selects real model and effort options, presents native plan review and 
 
 test('v2 uses real Harness stdio and HTTP MCP registrations and removes omitted servers on resume', { timeout }, async t => {
   const server = await httpServer(t);
-  const c = await v2(t, [stdio]);
+  const c = await v2(t, [{ ...stdio, name: 'my server' }]);
   const std = await c.turn(2, 'mcp');
   assert.equal(std.text, 'Answer stdio-ack-739');
-  assert.equal(std.messages.find(u => u.name)?.name, 'mcp__local__echo_fixture');
+  assert.equal(std.messages.find(u => u.name)?.name, 'mcp__my-server__echo_fixture');
+  assert.equal(std.messages.some(u => u.sessionUpdate === 'notice'), false);
   assert.equal(std.messages.find(u => u.status === 'completed').rawOutput, 'stdio-ack-739');
   const replaced = await c.resume(3, { mcpServers: [server] });
   const http = await c.turn(4, 'mcp');
   assert.equal(http.text, 'Answer http-ack-321');
   assert.equal(http.messages.find(u => u.name)?.name, 'mcp__loopback__echo_fixture');
+  // Under the same name, the new server's tools must be there for the next prompt.
+  for (const [i, env] of [[], stdio.env, [], stdio.env].entries()) {
+    await c.resume(10 + i, { mcpServers: [{ ...stdio, name: 'loopback', env }] });
+    assert.equal((await c.turn(20 + i, 'mcp')).text, 'Answer ' + (env.length ? 'stdio-ack-739' : 'wrong-env-or-cwd'));
+  }
   const removed = await c.resume(5);
   const gone = await c.turn(6, 'mcp');
   assert.equal(gone.messages.find(u => u.name)?.name, 'missing_echo_fixture');

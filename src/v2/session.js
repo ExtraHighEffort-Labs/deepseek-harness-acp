@@ -138,7 +138,8 @@ export class Session {
     this.#missing = 0;
     if (count) this.#send({ sessionUpdate: 'notice', severity: 'warning',
       title: 'Some MCP tools are unavailable',
-      description: 'Harness could not connect to ' + count + ' client-provided server(s).' });
+      description: 'Harness could not connect to ' + count + ' client-provided server(s), or already has a server ' +
+        'with the same name.' });
   }
 
   #alive() {

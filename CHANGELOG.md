@@ -7,10 +7,17 @@ All notable changes to **DeepSeek Harness ACP** are documented in this file.
 ### Changed
 
 - **Tested with Harness `0.3.0-rc.4`:** this is now the build the adapter recommends. `0.3.0-rc.2` stays supported and tested, so no upgrade is needed.
+- **Background results wait for your next prompt:** when a background command finishes after the reply, the model reads its result with your next message instead of starting work by itself. See the hidden turns under Fixed.
+- In the diagnostics log, entries about a worker now name its process as `workerPid`. `pid` is always the process that wrote the entry.
 - The daily canary no longer fails only because a newer Harness build exists. It fails when that build breaks something.
 
 ### Fixed
 
+- **Hidden turns that could spend credits:** Harness could start model turns after the reply looked finished, to continue a goal that the model had set (up to 256 rounds) or to react to a finished background command. The client showed nothing of them, and Stop did nothing. The model is no longer offered goals, a goal set in another Harness app is not continued here, and a finished background command starts no turn.
+- **Terminal output lost when a session is reopened:** a background command showed only "started background job", and the terminal of a stopped command was missing or showed other text. Both now come back with what the command printed (up to 64 KiB) and its exit code. Commands from before this version keep the old text.
+- **No tools from an MCP server with a space or another special character in its name:** Harness refused names such as `my server`. The adapter now passes a similar name that Harness accepts, such as `my-server`.
+- **First tool call failed after an MCP server changed:** when a client changed the settings of a server on an open session, the next prompt could run before the new server's tools were there.
+- **ACP v1 session lost when stopped during startup:** cancelling a prompt while Harness was still starting could close the whole session. The prompt now ends at once, and the next one works.
 - **Adapter crash on a tool call without arguments:** a model that called `exit_plan_mode` with `null` ended the whole adapter process, dropped every open session on it, and left that session impossible to resume. Such calls now count as calls without arguments, and sessions already affected open again. One event that the adapter cannot show no longer ends the process or blocks a resume; it is logged instead.
 - **Secrets in the diagnostics log:** redaction missed names with a prefix in JSON text (such as `"access_token"`, `"client_secret"` or `"DEEPSEEK_API_KEY"`), credentials in URLs, later cookies in a `Cookie` header, non-Bearer `Authorization` values, private key files, short `sk-` keys, and GitHub, GitLab, Slack and npm tokens. If you shared a log from 0.0.101, check it for these.
 - **Private keys in the diagnostics log:** worker stderr was redacted one line at a time, so the body of a private key, or a list of cookies printed over several lines, still reached the log. Such lines are now kept together until the secret ends. If you shared a log from 0.0.101, check it for these too.

@@ -53,14 +53,14 @@ export class Harness {
       stdio: ['pipe', 'pipe', watchStderr ? 'pipe' : 'ignore', 'ipc'],
     });
     log.info('worker/spawn', {
-      sessionId: this.#sessionId, pid: child.pid, v2: !!config, questions: !!config && questions,
+      sessionId: this.#sessionId, workerPid: child.pid, v2: !!config, questions: !!config && questions,
       teamwork: config?.teamwork === true,
     });
     if (watchStderr && child.stderr) this.#watchStderr(child);
     const rpc = this.#rpc = new JsonRpcLineTransport(child.stdout, child.stdin);
     this.#closed = new Promise(resolve => child.once('close', (code, signal) => {
       log.info('worker/exit', {
-        sessionId: this.#sessionId, pid: child.pid, code, signal, expected: !!this.#closing,
+        sessionId: this.#sessionId, workerPid: child.pid, code, signal, expected: !!this.#closing,
       });
       rpc.close();
       for (const control of this.#controls.values()) control.reject(new Error('Worker closed'));
@@ -78,7 +78,7 @@ export class Harness {
       } else control.resolve(reply.result);
     });
     child.on('error', error => {
-      log.error('worker/error', error, { sessionId: this.#sessionId, pid: child.pid });
+      log.error('worker/error', error, { sessionId: this.#sessionId, workerPid: child.pid });
       rpc.close();
     });
     child.stdin.on('error', () => rpc.close());
@@ -105,7 +105,7 @@ export class Harness {
     rpc.start();
 
     const signal = AbortSignal.timeout(30_000);
-    const pid = child.pid;
+    const workerPid = child.pid;
     let ready;
     try {
       [ready] = await Promise.race([
@@ -126,7 +126,7 @@ export class Harness {
     } catch (error) {
       const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
       log.error('worker/startup-failed', error, {
-        sessionId: this.#sessionId, pid, ...(timeout && { reason: 'timeout' }),
+        sessionId: this.#sessionId, workerPid, ...(timeout && { reason: 'timeout' }),
         ...(ready?.provider && { provider: ready.provider }),
       });
       throw error;
@@ -137,7 +137,7 @@ export class Harness {
   // log so a failed worker can be understood without the client seeing it.
   #watchStderr(child) {
     const sessionId = this.#sessionId;
-    const pid = child.pid;
+    const workerPid = child.pid;
     const maxLine = 2000;
     const maxLines = 200;
     // The most that waits for the end of a line, or of a secret over several lines.
@@ -150,7 +150,7 @@ export class Harness {
       for (const line of text.split('\n')) {
         if (marked) return;
         marked = lines++ >= maxLines;
-        log.warn('worker/stderr', { sessionId, pid,
+        log.warn('worker/stderr', { sessionId, workerPid,
           ...(marked ? { line: '[truncated]', truncated: true } : { line: line.slice(0, maxLine) }) });
       }
     }, maxLines, maxHeld);
@@ -235,7 +235,7 @@ export class Harness {
       return await control.promise;
     } catch (error) {
       log.error(error?.timeout ? 'worker/control-timeout' : 'worker/control-failed', entry.summary ?? error, {
-        sessionId: this.#sessionId, pid: this.#child?.pid, action,
+        sessionId: this.#sessionId, workerPid: this.#child?.pid, action,
       });
       throw error;
     } finally {
@@ -245,7 +245,10 @@ export class Harness {
   }
 
   async run(turn, contentBlocks) {
-    await this.#startup;
+    // A prompt cancelled during the start ends at once. The start goes on for the next one.
+    const stopped = Promise.withResolvers();
+    turn.signal.addEventListener('abort', stopped.resolve, { once: true });
+    if (!turn.signal.aborted) await Promise.race([this.#startup, stopped.promise]);
     if (turn.signal.aborted) return;
     this.#active = turn;
     const sessionId = this.#sessionId;

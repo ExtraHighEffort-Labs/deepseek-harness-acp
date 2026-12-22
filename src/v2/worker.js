@@ -5,15 +5,16 @@ import { presentation } from './presentation.js';
 import { installRoots } from './roots.js';
 import { installSystemPrompt } from './system-prompt.js';
 import { association, installTeamwork, taskSummary, teammateRecord } from './teamwork.js';
-import { observeJobs } from './terminals.js';
+import { observeJobs, savedOutputs } from './terminals.js';
 import { cancelEvidence, cancelRecord } from './tool-cancel.js';
 
 const displayRecord = 'plugin:deepseek-harness-acp/display';
 
 // Filter here, inside the private Harness process. Replay never needs
 // request headers, developer messages, synthetic context, or model errors.
-// `prompts` holds the direct user prompts, rebuilt from this session's own log.
-function historical(event, pluginRecordOf, prompts) {
+// `prompts` holds the direct user prompts, rebuilt from this session's own log,
+// and `outputs` what its commands printed, if their tool results don't have it.
+function historical(event, pluginRecordOf, prompts, outputs) {
   const { type, data, surfaceOp, seq } = event;
   if (surfaceOp && surfaceOp !== 'append') return;
   switch (type) {
@@ -38,6 +39,7 @@ function historical(event, pluginRecordOf, prompts) {
     case 'assistant/attempt':
       return { type, seq, data: {} };
     case 'tool/call':
+      return { type, seq, data, saved: outputs.get(seq) };
     case 'todo/write':
       return { type, seq, data };
     case 'team/task':
@@ -66,7 +68,7 @@ function historical(event, pluginRecordOf, prompts) {
 }
 
 export function supplement(scope, events, provider, { appendPluginRecord, pluginRecordOf }, sandbox) {
-  observeJobs(scope, events);
+  const shellReturned = observeJobs(scope, events, appendPluginRecord);
   const applySystemPrompt = installSystemPrompt(scope);
   const applyRoots = installRoots(scope);
   const team = installTeamwork(scope, events, sandbox, applySystemPrompt, applyRoots, appendPluginRecord);
@@ -77,10 +79,20 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
     const manager = scope.get('mcpManager');
     if (!manager) return servers.length;
     const requested = new Map(servers.map(({ name, entry }) => [name, entry]));
+    const signal = AbortSignal.timeout(10_000);
+    const closing = new Set();
     for (const [name, current] of registrations) {
       if (JSON.stringify(requested.get(name)) !== JSON.stringify(current.entry)) {
         current.dispose();
         registrations.delete(name);
+        if (requested.has(name)) closing.add(name);
+      }
+    }
+    // Harness closes the old server later. Until then, a new one with its name
+    // would count as connected, and the next prompt would come before its tools.
+    if (closing.size) {
+      for await (const listed of manager.watch(signal)) {
+        if (!listed.some(({ name, status }) => closing.has(name) && status.reason !== 'cleanup')) break;
       }
     }
     for (const [name, entry] of requested) {
@@ -89,7 +101,7 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
       catch { /* A conflicting or invalid registration is unavailable. */ }
     }
     if (!servers.length) return 0;
-    await manager.whenSettled(AbortSignal.timeout(10_000));
+    await manager.whenSettled(signal);
     const connected = new Set(manager.list().filter(s => s.status.state === 'connected').map(s => s.name));
     return servers.filter(({ name }) => !registrations.has(name) || !connected.has(name)).length;
   }
@@ -132,7 +144,8 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
       case 'history': {
         const log = await agent.session.readEvents();
         const prompts = await replayPrompts(log, scope.get('attachments'));
-        return log.map(event => historical(event, pluginRecordOf, prompts)).filter(Boolean);
+        const outputs = savedOutputs(log, pluginRecordOf);
+        return log.map(event => historical(event, pluginRecordOf, prompts, outputs)).filter(Boolean);
       }
       case 'title':
         return syncTitle(scope.get('sessionTitle'), agent.session, message);
@@ -173,7 +186,14 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
   });
 
   scope.on('tools/execute', async (exec, next) => {
-    const result = await next();
+    let logged = false;
+    let result;
+    try {
+      result = await next();
+      logged = !result.isError && result.value?.kind === 'foreground';
+    } finally {
+      if (exec.agent) shellReturned(exec.agent.session, exec.callId, !logged);
+    }
     if (!exec.parent && exec.agent && !result.isError) {
       // The canonical value may contain both entire files. Derive only the
       // public display data while it is live. Never persist those raw values.

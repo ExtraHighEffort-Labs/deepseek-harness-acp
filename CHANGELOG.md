@@ -2,6 +2,14 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **Adapter crash on a tool call without arguments:** a model that called `exit_plan_mode` with `null` ended the whole adapter process, dropped every open session on it, and left that session impossible to resume. Such calls now count as calls without arguments, and sessions already affected open again. One event that the adapter cannot show no longer ends the process or blocks a resume; it is logged instead.
+- **Secrets in the diagnostics log:** redaction missed names with a prefix in JSON text (such as `"access_token"`, `"client_secret"` or `"DEEPSEEK_API_KEY"`), credentials in URLs, later cookies in a `Cookie` header, non-Bearer `Authorization` values, private key files, short `sk-` keys, and GitHub, GitLab, Slack and npm tokens. If you shared a log from 0.0.101, check it for these.
+- **Subagents with Agent teamwork off:** the model could still start subagents through Harness's `workflow` tool, without the client seeing them. The tool is now available only with **Agent teamwork** on, where its subagents appear as child sessions.
+
 ## [0.0.101] - 2026-12-16
 
 ### Added

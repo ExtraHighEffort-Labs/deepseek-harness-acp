@@ -165,11 +165,14 @@ for (const version of [2, 1]) {
       const { result } = await call('session/new', { cwd, mcpServers: [] });
       return call('session/prompt', { sessionId: result.sessionId, prompt: [{ type: 'text', text: 'hello' }] });
     };
-    for (const [folder, name, place] of [
+    for (const [folder, name, place, line = name + '=private-test-value'] of [
       [cwd, 'NODE_EXTRA_CA_CERTS', /this folder/], [cwd, 'http_proxy', /this folder/], [home, 'NODE_OPTIONS', /Harness home/],
+      [cwd, 'BASH_FUNC_run%%', /this folder/],
+      // Without its "=", the value counts as a part of the name.
+      [cwd, 'DSH_TOKEN', /this folder/, 'DSH_TOKEN private-test-value=='],
     ]) {
       const file = join(folder, '.env');
-      await writeFile(file, 'PORT=3000\n' + name + '=private-test-value\n');
+      await writeFile(file, 'PORT=3000\n' + line + '\n');
       const { error } = await ask();
       assert.equal(error?.code, -32603, JSON.stringify(error));
       assert.ok(error.message.includes(name), error.message);

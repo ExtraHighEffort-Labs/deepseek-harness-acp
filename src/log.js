@@ -72,13 +72,12 @@ function valueEnd(text, from, name) {
     from + (headerName.test(name) ? /^.*/ : /^[^\s,;&}\]]*/).exec(text.slice(from))[0].length;
 }
 
-// Replaces every secret in the text. `open` tells if the last one goes on in text
-// that isn't here yet. 'sure' is a key file without its end, or a name without its
-// value. 'maybe' is a bracket or quote that nothing closes, which can also be a
-// stray one in a line of code.
-export function scrubText(text) {
+// Replaces every secret in the text. `open` tells if the last one can go on in the
+// next line: a 'key' file without its end, a 'name' without its value, or a
+// 'value' with a bracket or quote that nothing closes.
+function scrubText(text) {
   const marks = text.match(keyMarks);
-  let open = marks?.at(-1).startsWith('-----BEGIN') ? 'sure' : undefined;
+  let open = marks?.at(-1).startsWith('-----BEGIN') ? 'key' : undefined;
   // Schemes first: otherwise "Authorization: Bearer x" would lose only "Bearer".
   for (const [pattern, replacement] of patterns) text = text.replace(pattern, replacement);
   let out = '';
@@ -88,10 +87,55 @@ export function scrubText(text) {
     const from = credential.lastIndex;
     out += text.slice(last, from) + '[redacted]';
     last = credential.lastIndex = valueEnd(text, from, match[1]);
-    if (from === text.length) open = 'sure';
-    else if (last === Infinity) open ??= 'maybe';
+    if (from === text.length) open ??= 'name';
+    else if (last === Infinity) open ??= 'value';
   }
   return { text: out + text.slice(last), open };
+}
+
+// The first line of an error, or a line of its stack trace.
+const report = /^\s*(?:at\s|(?:\S*[:\])] )?(?:[A-Z]\w*)?(?:Error|Exception|Warning)\b)/;
+const keyStart = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const base64 = /[A-Za-z0-9+/=]{40,}/g;
+// A line that can be from the middle of a key file: one word, which can be quoted
+// and joined with "+" as Node prints it, or a long run of base64.
+const keyLine = new RegExp('^\\s*(?:\\S+(?:\\s\\+)?\\s*)?$|' + base64.source);
+
+// Whether this line can't belong to the secret that the lines above it left open.
+function endsSecret(line, open) {
+  if (open === 'key') return keyStart.test(line) && !line.includes('-----END ');
+  return report.test(line) || (open === 'value' && !line.trim());
+}
+
+// Redacts text that comes line by line. A secret can take several lines, such as a
+// key file or a list of cookies, and each line alone looks harmless. So this keeps
+// the lines together until the secret ends, within limits, and then calls `write`.
+export function lineScrubber(write, maxLines, maxSize) {
+  let held = [];
+  let size = 0;
+  let open;
+  function flush() {
+    const lines = held;
+    // Without its end, the text may only have named a key, or the rest was lost.
+    // Then drop what looks like one, and keep the lines after it: they may explain
+    // a failure.
+    const last = open === 'key' ? lines.findLastIndex(line => keyStart.test(line)) + 1 : lines.length;
+    const rest = lines.slice(last);
+    while (rest.length && keyLine.test(rest[0])) rest.shift();
+    held = [];
+    size = 0;
+    open = undefined;
+    write(scrubText(lines.slice(0, last).join('\n')).text);
+    for (const line of rest) add(line.replace(base64, '[redacted]'));
+  }
+  function add(line) {
+    while (open && endsSecret(line, open)) flush();
+    held.push(line);
+    size += line.length;
+    open = scrubText(held.join('\n')).open;
+    if (!open || held.length >= maxLines || size >= maxSize) flush();
+  }
+  return { add, end() { while (held.length) flush(); } };
 }
 const maxString = 4000;
 const maxStackLines = 20;

@@ -22,8 +22,9 @@ function errorSummary(error) {
 
 // Harness does not start if a .env file sets a name that it reserves, such as
 // NODE_OPTIONS. Report the name, never the value, so the user can find the line.
+// Stop at a space, because a value without its "=" counts as a part of the name.
 async function reportRefusedEnv(error) {
-  const [, path, name] = /: (.+) sets "([\w.-]{1,100})", which only the launching environment may set/
+  const [, path, name] = /: (.+) sets "([\w.%-]{1,100}).*", which only the launching environment may set/s
     .exec(error?.message) ?? [];
   if (!name) return;
   const reply = { type: 'refused-env', name, home: path !== resolve('.env') };

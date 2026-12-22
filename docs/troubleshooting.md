@@ -50,7 +50,7 @@ The log never contains prompt text, the client's system prompt, MCP server envir
 
 - API-key-like strings (`sk-...`), GitHub, GitLab, Slack and npm tokens, `Bearer ...` tokens, JWT-like tokens, private key files and the user name and password in a URL become `[redacted]`.
 - So does the value after any name that ends like a credential: `api_key`, `token`, `secret`, `password`, `authorization`, `cookie` and similar, with any prefix (`access_token`, `x-api-key`, `DEEPSEEK_API_KEY`) and in quoted JSON such as `"apiKey":"..."`.
-- Worker stderr lines are kept back while such a secret goes on over several lines, as in a key file or a list of cookies, and then written with the secret removed. This stops after 200 lines or 64 KiB, so a longer secret can still leave a part of itself in the log.
+- Worker stderr lines are kept back while such a secret goes on over several lines, as in a key file or a list of cookies, and then written with the secret removed. This stops after 200 lines or 64 KiB. Outside a key file, an empty line or the start of an error also ends it, so that a stray bracket does not hide the reason for a failure. A secret that goes on after that can still leave a part of itself in the log.
 - Any field with such a name, and any field named `headers` or `env`, is dropped whole, whatever its value looks like.
 - Strings longer than 4,000 characters are truncated, error stacks keep at most 20 lines, and error causes are included only to three levels deep.
 

@@ -2,7 +2,7 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { fromHarness } from './installation.js';
-import { log, scrubText } from './log.js';
+import { lineScrubber, log } from './log.js';
 import { admitRoute } from './v2/auth/billing.js';
 
 export const MODEL = 'deepseek-flash';
@@ -146,31 +146,15 @@ export class Harness {
     let skipping = false;
     let lines = 0;
     let marked = false;
-    let held = [];
-    let size = 0;
-    const write = text => {
+    const scrubber = lineScrubber(text => {
       for (const line of text.split('\n')) {
         if (marked) return;
         marked = lines++ >= maxLines;
         log.warn('worker/stderr', { sessionId, pid,
           ...(marked ? { line: '[truncated]', truncated: true } : { line: line.slice(0, maxLine) }) });
       }
-    };
-    // A secret can take several lines, such as a key file or a list of cookies.
-    // Each line alone looks harmless, so keep them together until it ends.
-    const emit = (raw, last = false) => {
-      if (marked) return;
-      held.push(raw);
-      size += raw.length;
-      const { text, open } = scrubText(held.join('\n'));
-      // An empty line ends a mere 'maybe', so that a stray bracket above a stack
-      // trace doesn't hide the error.
-      const wait = open === 'sure' || (open && raw.trim());
-      if (wait && !last && held.length < maxLines && size < maxHeld) return;
-      held = [];
-      size = 0;
-      write(text);
-    };
+    }, maxLines, maxHeld);
+    const emit = raw => { if (!marked) scrubber.add(raw); };
     child.stderr.setEncoding('utf8');
     child.stderr.on('error', () => {});
     child.stderr.on('data', chunk => {
@@ -195,8 +179,9 @@ export class Harness {
       pending = text;
     });
     child.stderr.on('end', () => {
-      if (held.length || pending) emit(pending.replace(/\r$/, ''), true);
+      if (pending) emit(pending.replace(/\r$/, ''));
       pending = '';
+      scrubber.end();
     });
   }
 

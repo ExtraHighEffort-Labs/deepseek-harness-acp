@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { httpServer } from '../fixtures/mcp.js';
 import { v2 } from '../fixtures/v2-client.js';
+import { mcpEntries } from '../src/v2/config.js';
 
 const stdio = { name: 'local', type: 'stdio', command: process.execPath,
   args: [fileURLToPath(new URL('../fixtures/mcp.js', import.meta.url))],
@@ -43,6 +44,9 @@ test('v2 validates session scope, MCP transports, config tags, prompts and repla
     { cwd, mcpServers: [{ ...http, url: http.url + '?key=' + template.replace(':', '\t:') }] },
     { cwd, mcpServers: [{ ...stdio, env: [...stdio.env, ...stdio.env] }] },
   ]) await rejects('session/new', params);
+  // Windows doesn't allow such a folder, so no session can be in one there.
+  assert.throws(() => mcpEntries([stdio], join(cwd, template)), { code: -32602 });
+  assert.equal(mcpEntries([stdio], cwd).length, 1);
   for (const prompt of [[], [{ type: 'text', text: ' ' }], [{ type: 'image', mimeType: 'image/png', data: 'YQ==' }],
     // Neither a picture nor UTF-8 text, so it cannot be embedded.
     [{ type: 'resource', resource: { uri: 'file:///unopened', blob: 'AAE=' } }],

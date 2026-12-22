@@ -70,7 +70,7 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 
 ### Automated Offline Suite
 
-The repository ships with **246 automated tests** across 30 test files (`test/*.test.js`), executed through [`scripts/offline-tests.js`](../scripts/offline-tests.js):
+The repository ships with **248 automated tests** across 30 test files (`test/*.test.js`), executed through [`scripts/offline-tests.js`](../scripts/offline-tests.js):
 
 - **Strict isolation:** Every test process runs in a disposable Harness home (`~/.cache/deepseek-harness-acp-tests` on Windows, `/var/tmp` on Unix) with all live DeepSeek routes disabled and a non-routable proxy set, ensuring zero accidental network requests, credit spend, or personal profile mutation.
 - **Real Harness plugins + scripted models:** Exercises actual Harness SDK plugins, file edits/diffs, PowerShell/shell execution and cancellation, loopback HTTP and local stdio MCP servers, SQLite index migrations and concurrent ownership locks, billing guards, teamwork delegation, interactive questions, and local audio transcription.

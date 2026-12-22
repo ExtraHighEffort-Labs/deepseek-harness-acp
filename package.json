@@ -1,7 +1,7 @@
 {
   "name": "deepseek-harness-acp",
   "version": "0.0.102",
-  "description": "Local ACP v2 and v1 stdio agent for DeepSeek Harness in T3 Code",
+  "description": "Use DeepSeek Harness in T3 Code and other ACP clients with plan review, shared task boards, and resumable sessions.",
   "license": "MIT",
   "author": "ExtraHighEffort",
   "homepage": "https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp#readme",
@@ -19,7 +19,9 @@
     "deepseek-harness",
     "dsh",
     "t3-code",
-    "stdio"
+    "stdio",
+    "coding-agent",
+    "mcp"
   ],
   "type": "module",
   "files": [

@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0891b2"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">DH</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="DeepSeek Harness ACP">
+  <rect width="120" height="120" rx="27" fill="#0b1425"/>
+  <g transform="translate(20 20)">
+    <path d="M9 14h8c13 0 13 26 27 26h24M9 66h8c13 0 13-26 27-26" fill="none" stroke="#58e8ce" stroke-width="9" stroke-linecap="round"/>
+    <path d="M51 19l21 21-21 21" fill="none" stroke="#f0f6ff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
 </svg>

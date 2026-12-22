@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement for a specific ACP workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [protocol coverage](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/blob/main/docs/architecture.md) and existing issues first.
+        Issues are public. Use fictional examples and leave out private project details.
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Current workflow
+      description: Which ACP client do you use? What are you trying to do, and where do you get stuck?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired behavior
+      description: Give a small example of how the workflow should work.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds
+      description: What have you tried, and what still gets in the way?

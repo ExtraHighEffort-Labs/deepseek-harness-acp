@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a reproducible problem with setup, sessions, or tools.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [troubleshooting guide](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/blob/main/docs/troubleshooting.md) first.
+        **Issues are public.** Use a small example with invented data. Leave out credentials, private prompts, names, file paths, session IDs, and security vulnerabilities.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Use `deepseek-harness-acp --version` and the version numbers from `--print-config`. Omit local paths.
+      placeholder: |
+        Adapter version
+        Harness version
+        Node.js version
+        Operating system and architecture
+        ACP client and version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Which actions trigger the problem? Include relevant session settings.
+      placeholder: |
+        1. Open a new thread in an empty project.
+        2. Select …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic summary
+      description: Share only the relevant check names and statuses from `--doctor`. Avoid full logs and screenshots.
+      placeholder: "Example: node OK, harness OK, worker FAIL"
+      render: text

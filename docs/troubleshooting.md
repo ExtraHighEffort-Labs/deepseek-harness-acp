@@ -2,7 +2,14 @@
 
 # Troubleshooting & Diagnostics
 
-When a session fails, the adapter keeps the ACP client's error message short and private. Two opt-in tools help you see what actually happened: a JSON Lines log and `--doctor`.
+Start with `deepseek-harness-acp --doctor` in a terminal. It checks the installation without submitting a prompt. Keep the full report private because it includes local paths.
+
+| Symptom | First check |
+| --- | --- |
+| T3 Code can’t start the provider | Run `deepseek-harness-acp --print-config` and compare both paths with the [provider fields](../README.md#3-connect-t3-code). Put the script path in one argument row. |
+| Harness is missing or has the wrong version | Check the [supported versions](setup.md#compatibility). A stale `DSH_ACP_ROOT` overrides automatic discovery. |
+| Sign-in fails after a restart | Run the sign-in command printed by `--print-config`, then open a new thread. Review the [billing safeguard](guide.md#account--billing-safeguards) before changing API settings. |
+| Audio is unavailable | Check `ffmpeg` and the [local transcription engine](audio.md). Text prompts still work. |
 
 ## Contents
 
@@ -10,6 +17,7 @@ When a session fails, the adapter keeps the ACP client's error message short and
 - [What Is Logged](#what-is-logged)
 - [Run Doctor](#run-doctor)
 - [Reading the Doctor Output](#reading-the-doctor-output)
+- [A session fails because of a `.env` file](#a-session-does-not-open-because-of-a-env-file)
 - [Filing an Issue](#filing-an-issue)
 
 ---
@@ -88,7 +96,7 @@ Checks:
 8. **index** — if the local SQLite session index exists, counts its sessions read-only. It never creates the file.
 9. **logging** — whether `DSH_ACP_LOG` is set to a usable absolute path whose parent folder exists and is writable.
 
-Doctor output contains only statuses, paths and versions, never credentials or secrets. It does not change your sign-in, history or billing marker.
+The report includes statuses, paths, versions and diagnostic messages. Running the check leaves your sign-in, history and billing marker unchanged.
 
 ## A Session Does Not Open Because of a .env File
 
@@ -100,11 +108,10 @@ Remove that line and start a new session. If Harness needs the setting, add it t
 
 ## Filing an Issue
 
-If you open an issue, attach:
+Use the [bug report form](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/issues/new?template=bug_report.yml). Issues are public.
 
-- The adapter version (`deepseek-harness-acp --version`).
-- The full `--doctor` output.
-- The relevant section of the log file around the failure.
-- Your T3 Code version, Node version, OS and the steps that triggered the problem.
+1. Include your adapter, Harness, Node.js, OS and ACP client versions. Copy only the version numbers from `--version` and `--print-config`.
+2. Describe the smallest example that reproduces the problem. Use a disposable folder and fictional data.
+3. Summarize the relevant checks, for example `node OK`, `harness OK`, `worker FAIL`. Explain what you expected and what happened.
 
-**Skim the log before attaching it.** Logs are designed to avoid secrets and conversation content, but they still contain local paths, session ids and error diagnostics from your machine. Remove anything you do not want to share publicly.
+Keep raw logs, full diagnostic reports and screenshots private. Even redacted output can include usernames, local paths, session IDs and details about your project. Never post tokens, keys, account details or private conversations.

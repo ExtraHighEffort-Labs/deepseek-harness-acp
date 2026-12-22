@@ -1,4 +1,4 @@
-[← Back to Documentation Hub](README.md) · [Quick Start](../README.md)
+[← Back to Documentation Hub](README.md) · [Quick Start](../README.md#quick-start) · [Provider settings](setup.md)
 
 # User Guide
 
@@ -139,9 +139,10 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 
 ## Session Titles & Deletion
 
+- **Resume (`session/resume`)** opens a saved session in its original workspace. ACP v2 clients can request history from the start with `replayFrom` set to `{"type":"start"}`. Supply extra folders, client MCP servers and custom instructions again when reconnecting.
 - **Rename (`session/set_title`):** Renames an open or saved session (up to 80 bytes following Harness rules). Persists across restarts and overrides generated titles. When also renamed in `dsh web`, the newer user-chosen title wins.
 - **Delete (`session/delete`):** Stops active work and permanently removes the session from the adapter's list so ACP clients can no longer list or resume it. **Deletion applies only to the adapter** — Harness retains its own logs/images and conversations may still appear in `dsh web`.
-- Both requests are rejected if another adapter process currently holds the session open.
+- Close the session in any other adapter process before resuming, renaming or deleting it.
 
 ---
 
@@ -166,7 +167,7 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 
 ## Account & Billing Safeguards
 
-Harness bills a signed-in DeepSeek account when present, and falls back to a saved DeepSeek API key otherwise. To prevent unexpected API key charges:
+Before the first account sign-in, Harness can use a saved API key. Once you use a DeepSeek account through the adapter, the following safeguards apply.
 
 - **Account-only latch:** Once the adapter uses or signs out a DeepSeek account, it marks the Harness home **account-only**. If the account is later signed out, model requests stop with a sign-in error instead of silently billing an API key. To explicitly allow API key billing again, set `DSH_ACP_ALLOW_API_KEY=1` or delete the `account-only` marker in the adapter's folder under your Harness home.
 - **No silent retry on API key:** Failed model requests are never retried on an API key.

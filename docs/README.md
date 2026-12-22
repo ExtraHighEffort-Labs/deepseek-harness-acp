@@ -1,11 +1,27 @@
-# Documentation
+[Project home](../README.md) · [Release notes](../CHANGELOG.md) · [Contributing](../CONTRIBUTING.md)
 
-Welcome to the **DeepSeek Harness ACP** documentation hub.
+# DeepSeek Harness ACP documentation
 
-- **[Quick Start & Installation](../README.md)** — Install, run `--print-config`, sign in, and connect to T3 Code.
-- **[User Guide](guide.md)** — Detailed behavior for Harness permissions, Agent teamwork, plan mode, interactive questions, attachments, extra workspace folders, system prompts, session titles/deletion, cancellation, account & billing safeguards, and T3 Code client compatibility.
-- **[Audio Transcription Guide](audio.md)** — Local offline voice transcription setup (`ffmpeg` + `whisper.cpp` or Windows speech recognition), recommended models with SHA-256 checksums, accuracy notes, supported formats, errors, and privacy details.
-- **[Troubleshooting & Diagnostics](troubleshooting.md)** — Opt-in redacted log file (`DSH_ACP_LOG`), `--doctor` health checks, and what to include when filing an issue.
-- **[Architecture & ACP Protocol Reference](architecture.md)** — ACP v2 vs. v1 feature matrix, internal module design (router, workers, replay, SQLite session index, ownership locks, client MCP), and test/verification summary.
-- **[Changelog](../CHANGELOG.md)** — Release notes by version.
-- **[Contributing](../CONTRIBUTING.md)** — Local development setup, offline test launcher, and contribution rules.
+[Connect T3 Code](../README.md#quick-start) or [configure another ACP client](setup.md#other-acp-clients). If a provider is missing or a session won’t open, start with [`--doctor`](troubleshooting.md#run-doctor).
+
+## Set up your provider
+
+- [Compatibility, downloads and updates](setup.md)
+- [Sign-in and billing](setup.md#sign-in-and-billing)
+- [Provider environment variables](setup.md#environment-variables)
+- [Local voice transcription](audio.md)
+
+## Work in a session
+
+- [Choose a permission preset](guide.md#harness-permissions) and [review a plan](guide.md#plan-mode)
+- [Delegate work and follow the shared task board](guide.md#agent-teamwork)
+- [Attach files and images](guide.md#attachments) or [add a workspace folder](guide.md#extra-workspace-folders)
+- [Resume, rename and delete sessions](guide.md#session-titles--deletion)
+- [Stop a command or cancel a turn](guide.md#stopping--cancelling-work)
+
+## Diagnose a problem or build an integration
+
+- [Find out what T3 Code forwards](guide.md#what-t3-code-passes-on)
+- [Read diagnostics and report a problem](troubleshooting.md)
+- [Compare ACP versions and explore the adapter architecture](architecture.md)
+- [Run the isolated test suite](../CONTRIBUTING.md#offline-tests)

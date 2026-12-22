@@ -1,51 +1,54 @@
-# Contributing
+# Contributing to DeepSeek Harness ACP
 
-Thanks for helping improve **DeepSeek Harness ACP**!
+For setup questions, start with the [quick start](README.md#quick-start) and [diagnostics](docs/troubleshooting.md). For a bug, [open a report](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/issues/new?template=bug_report.yml) with a small example that uses fictional data. For a larger change, [describe the workflow](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/issues/new?template=feature_request.yml) so maintainers can discuss compatibility before implementation.
 
-## Prerequisites
+## Local setup
 
-- **Node.js** `^24.22.3 || >=26.13.1` (on Windows x64, `npm ci` also installs a local Node `24.24.0` runtime under `node_modules/node-win-x64/bin/node.exe`).
-- **DeepSeek Harness** `0.3.x` (tested with `0.3.0-rc.2` and `0.3.0-rc.4`):
+Use [a supported Node.js version](docs/setup.md#compatibility) and npm. Clone your fork if you plan to submit changes.
 
-  ```bash
-  npm install -g @deepseek-ai/dsh@0.3.0-rc.4
-  ```
-
-## Local setup & tests
-
-```bash
+```sh
+npm install -g @deepseek-ai/dsh@0.3.0-rc.4
 git clone https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp.git
 cd deepseek-harness-acp
 npm ci
+node src/cli.js --print-config
+```
+
+There’s no build step. To connect the checkout to T3 Code, use the paths from that last command in the [provider settings](README.md#3-connect-t3-code). Keep the checkout in place while the provider uses it.
+
+## Offline tests
+
+```sh
 npm test
 ```
 
-On Windows PowerShell, you can run with the bundled Node 24 runtime directly:
+For one test file, pass its path through npm.
+
+```sh
+npm test -- test/v2-session.test.js
+```
+
+Use [the test launcher](scripts/offline-tests.js) for every run. It creates a disposable Harness home, disables live model routes, and runs against scripted responses. A bare `node --test` bypasses those safeguards. Tests need no account or API key.
+
+On Windows x64, use `npm.cmd` if PowerShell blocks npm’s script shim. If your global Node.js is older than the supported range, run the suite with the bundled runtime after `npm ci`.
 
 ```powershell
 .\node_modules\node-win-x64\bin\node.exe scripts/offline-tests.js --test-concurrency=3
 ```
 
-Run a single test file:
+[Audio tests](docs/audio.md#for-developers) skip checks when their dependencies are unavailable. To exercise Whisper, install the local tools and set `DSH_ACP_WHISPER_MODEL` to your model file.
 
-```bash
-npm test -- test/v2-session.test.js
-```
+## Pull requests
 
-### Offline test isolation
+- Keep each change focused. Explain the user-visible result and list the checks you ran.
+- For behavior changes, add an isolated regression test in `test/`, run `npm test`, and update the relevant [guide](docs/README.md).
+- In server mode, reserve standard output for newline-delimited JSON-RPC. Keep credentials, private prompts, machine paths and session data out of logs, examples and fixtures.
+- Preserve LF line endings as defined in [.gitattributes](.gitattributes). For package changes, review `npm pack --dry-run`.
 
-- Always run tests through `npm test` (which invokes [scripts/offline-tests.js](scripts/offline-tests.js)) rather than bare `node --test`. The launcher creates an isolated disposable Harness home with all live DeepSeek routes disabled so tests never touch your real sign-in, session history, or API credits.
-- Audio tests that require `ffmpeg`, a local Whisper model (`DSH_ACP_WHISPER_MODEL`), or Windows speech voices skip themselves automatically when unavailable.
+## Harness compatibility
 
-### Continuous integration
+[CI](.github/workflows/ci.yml) tests pull requests and pushes to `main` on Linux, macOS and Windows with Node.js 24. Linux also runs Node.js 26 and the oldest supported Harness build. A separate job checks CLI flags, source syntax and package contents.
 
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the same offline suite on Windows, macOS and Linux (Node 24, plus Node 26 on Linux) for every push to `main` and every pull request. It installs the Harness build named by `DSH_VERSION`, repeats the suite on Linux with the oldest supported build (`DSH_MIN_VERSION`), and runs package checks (`npm pack` contents, CLI flags, syntax).
-- [`.github/workflows/harness-canary.yml`](.github/workflows/harness-canary.yml) runs daily against `@deepseek-ai/dsh@next` with `DSH_ACP_ALLOW_UNTESTED_DSH=1`. A failure there means a newer Harness build changed something the adapter depends on. Fix it before users upgrade. You can also start it manually with another dist-tag.
+The daily [Harness canary](.github/workflows/harness-canary.yml) checks `@deepseek-ai/dsh@next` on Linux and Windows. When it differs from the pinned build, the canary runs the offline suite with `DSH_ACP_ALLOW_UNTESTED_DSH=1`.
 
-## Guidelines
-
-- **Never commit credentials, API keys, tokens, or personal machine paths.**
-- **Verify Harness contracts before bumping `DSH_VERSION`:** [src/installation.js](src/installation.js) accepts `@deepseek-ai/dsh` from `DSH_MIN_VERSION` up to `0.3.x` (`>=0.3.0-rc.2 <0.4.0-0`) and checks that every internal Harness package the adapter loads (the `HARNESS_CONTRACT` list) still resolves from the install. Raise `DSH_VERSION` only after verifying the adapter against the new build. Raise `DSH_MIN_VERSION` only when the adapter stops working on the older build, because users on that build are then refused.
-- **Keep stdout clean:** When invoked without flags, `src/cli.js` speaks newline-delimited JSON-RPC over stdio. Never write logs or diagnostics to `stdout`.
-- **Keep line endings LF:** This repository enforces LF line endings via `.gitattributes`.
-- **Add or update isolated tests** in `test/` for any behavioral change and verify `npm test` passes before opening a PR.
+Before changing `DSH_VERSION` in [src/installation.js](src/installation.js), verify every entry in `HARNESS_CONTRACT` against the new build and run the suite. Raising `DSH_MIN_VERSION` prevents older installs from starting. Only raise it when compatibility with the previous minimum ends.

@@ -1,0 +1,25 @@
+version: 0.2
+
+env:
+  shell: bash
+
+phases:
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        [[ "${CODEBUILD_WEBHOOK_HEAD_REF:-refs/heads/main}" == refs/heads/main ]]
+        [[ "${CODEBUILD_WEBHOOK_EVENT:-PUSH}" == PUSH ]]
+        root=$(mktemp -d)
+        install_node() {
+          local archive="node-v$1-linux-x64.tar.xz"
+          curl --fail --silent --show-error --retry 3 "https://nodejs.org/dist/v$1/$archive" -o "$root/$archive"
+          echo "$2  $root/$archive" | sha256sum --check -
+          tar -xJf "$root/$archive" -C "$root"
+        }
+        install_node 24.24.0 e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+        "$root/node-v24.24.0-linux-x64/bin/node" ci/check.mjs
+        if [[ "${HARNESS_CANARY:-0}" != 1 ]]; then
+          install_node 26.13.1 5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+          "$root/node-v26.13.1-linux-x64/bin/node" ci/check.mjs
+        fi

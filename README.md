@@ -1,6 +1,7 @@
 # ![DeepSeek Harness ACP](assets/banner.svg)
 
-[![CI for main](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/actions/workflows/ci.yml)
+**Linux** [![Linux build status](https://codebuild.us-east-1.amazonaws.com/badges?uuid=eyJlbmNyeXB0ZWREYXRhIjoiSER3U2JLSm1MV0RWczVIMzcvUHpJNWJkU01aM2wzY2NscGRNazRweTJxNUJyWEUyNTRzS0o1ZzhzQjBoQ2RkNXNRb2FwYjhmbEVvVEdYQmdFUnFDUDJZPSIsIml2UGFyYW1ldGVyU3BlYyI6IlJyR3JJWW03TElCSEJSeTEiLCJtYXRlcmlhbFNldFNlcmlhbCI6MX0%3D&branch=main)](CONTRIBUTING.md#codebuild-checks) · **Windows** [![Windows build status](https://codebuild.us-east-1.amazonaws.com/badges?uuid=eyJlbmNyeXB0ZWREYXRhIjoiQ0RQNEFPOEo2a2VaeGtLb0I5cFFXVFdiNFgzSTNlL2RGNUVjYUV0TjJlbmR3RG9JSWk3ajVnMjVpMXk2VldVQ2tJUjRUT0JFaHVDTTFyRnFkTjhCdFpZPSIsIml2UGFyYW1ldGVyU3BlYyI6IkV1Q2l2RWFDUWtxWnNqeUMiLCJtYXRlcmlhbFNldFNlcmlhbCI6MX0%3D&branch=main)](CONTRIBUTING.md#codebuild-checks)
+
 [![Release v0.0.102](https://img.shields.io/badge/release-v0.0.102-0f766e)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.102)
 [![ACP v2 preview and v1](https://img.shields.io/badge/ACP-v2%20preview%20%2B%20v1-5556ae)](docs/architecture.md#acp-v2-vs-v1-protocol-coverage)
 [![MIT license](https://img.shields.io/badge/license-MIT-475569)](LICENSE)

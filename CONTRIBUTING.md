@@ -45,10 +45,20 @@ On Windows x64, use `npm.cmd` if PowerShell blocks npm’s script shim. If your 
 - In server mode, reserve standard output for newline-delimited JSON-RPC. Keep credentials, private prompts, machine paths and session data out of logs, examples and fixtures.
 - Preserve LF line endings as defined in [.gitattributes](.gitattributes). For package changes, review `npm pack --dry-run`.
 
+## CodeBuild checks
+
+AWS CodeBuild runs the offline suite on trusted pushes to `main`. Forks, pull requests, tags and other branches do not trigger builds. Run `npm test` locally before submitting a pull request.
+
+| Platform | Node.js | Harness versions |
+| --- | --- | --- |
+| [Linux](ci/linux.yml) | 24 | Pinned and oldest supported |
+| [Linux](ci/linux.yml) | 26 | Pinned |
+| [Windows](ci/windows.yml) | 24 | Pinned |
+
+The [shared checks](ci/check.mjs) install Harness in a separate temporary directory for each version. The Linux job also checks CLI flags, JavaScript syntax and package contents.
+
 ## Harness compatibility
 
-[CI](.github/workflows/ci.yml) tests pull requests and pushes to `main` on Linux, macOS and Windows with Node.js 24. Linux also runs Node.js 26 and the oldest supported Harness build. A separate job checks CLI flags, source syntax and package contents.
-
-The daily [Harness canary](.github/workflows/harness-canary.yml) checks `@deepseek-ai/dsh@next` on Linux and Windows. When it differs from the pinned build, the canary runs the offline suite with `DSH_ACP_ALLOW_UNTESTED_DSH=1`.
+Maintainers can run a manual canary on `main` by setting `HARNESS_CANARY=1` in a CodeBuild build override. It checks `@deepseek-ai/dsh@next` on Node.js 24 and runs the offline suite with `DSH_ACP_ALLOW_UNTESTED_DSH=1` if that version differs from the pinned build.
 
 Before changing `DSH_VERSION` in [src/installation.js](src/installation.js), verify every entry in `HARNESS_CONTRACT` against the new build and run the suite. Raising `DSH_MIN_VERSION` prevents older installs from starting. Only raise it when compatibility with the previous minimum ends.

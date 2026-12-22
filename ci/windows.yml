@@ -1,0 +1,22 @@
+version: 0.2
+
+env:
+  shell: powershell.exe
+
+phases:
+  build:
+    commands:
+      - |
+        $ErrorActionPreference = 'Stop'
+        if ($env:CODEBUILD_WEBHOOK_HEAD_REF -and $env:CODEBUILD_WEBHOOK_HEAD_REF -cne 'refs/heads/main') { throw 'Expected main' }
+        if ($env:CODEBUILD_WEBHOOK_EVENT -and $env:CODEBUILD_WEBHOOK_EVENT -cne 'PUSH') { throw 'Expected push' }
+        $root = Join-Path $env:TEMP (New-Guid).ToString('N').Substring(0,8)
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $archive = Join-Path $root 'node.zip'
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip' -OutFile $archive
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc') { throw 'Node.js download failed verification' }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $root)
+        & (Join-Path $root 'node-v24.24.0-win-x64\node.exe') ci/check.mjs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -4,10 +4,10 @@
 
 [![Release](https://img.shields.io/badge/release-v0.0.101-0891b2)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.101)
 [![Protocol](https://img.shields.io/badge/ACP-v2%20preview%20%2B%20v1-0891b2)](https://agentclientprotocol.com/protocol/v2/initialization)
-[![DeepSeek Harness](https://img.shields.io/badge/dsh-0.3.0--rc.2-0891b2)](https://www.npmjs.com/package/@deepseek-ai/dsh)
+[![DeepSeek Harness](https://img.shields.io/badge/dsh-0.3.0--rc.4-0891b2)](https://www.npmjs.com/package/@deepseek-ai/dsh)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Run **DeepSeek Harness (`0.3.0-rc.2`)** inside **T3 Code** (and any other ACP client) over newline-delimited JSON-RPC on stdio.
+Run **DeepSeek Harness (`0.3.0-rc.4`)** inside **T3 Code** (and any other ACP client) over newline-delimited JSON-RPC on stdio.
 
 The adapter negotiates [ACP v2 preview](https://agentclientprotocol.com/protocol/v2/initialization) automatically and keeps [ACP v1](https://agentclientprotocol.com/protocol/v1/initialization) available on the same command.
 
@@ -26,7 +26,7 @@ The adapter negotiates [ACP v2 preview](https://agentclientprotocol.com/protocol
 ### Prerequisites
 
 - **Node.js `^24.22.3 || >=26.13.1`** — on Windows x64, a local Node `24.24.0` runtime is installed automatically via `optionalDependencies`, even if your global Node is older.
-- **DeepSeek Harness `0.3.0-rc.2` or any later `0.3.x` build** — tested against `0.3.0-rc.2`; the adapter verifies internal Harness package contracts at startup (set `DSH_ACP_ALLOW_UNTESTED_DSH=1` to try another release).
+- **DeepSeek Harness `0.3.0-rc.2` or any later `0.3.x` build** — tested against `0.3.0-rc.2` and `0.3.0-rc.4`; the adapter verifies internal Harness package contracts at startup (set `DSH_ACP_ALLOW_UNTESTED_DSH=1` to try another release).
 
 ### 1. Install DeepSeek Harness and the adapter
 
@@ -47,7 +47,7 @@ npm.cmd install -g @deepseek-ai/dsh@0.3.0-rc.2 https://github.com/ExtraHighEffor
 **Option B — Clone from source**
 
 ```bash
-npm install -g @deepseek-ai/dsh@0.3.0-rc.2
+npm install -g @deepseek-ai/dsh@0.3.0-rc.4
 git clone https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp.git
 cd deepseek-harness-acp
 npm ci
@@ -63,7 +63,7 @@ deepseek-harness-acp --print-config
 
 *(From a source checkout, run `node src/cli.js --print-config`.)*
 
-This checks your Node runtime and `@deepseek-ai/dsh@0.3.0-rc.2` installation and prints the exact **Executable** and **Arguments** paths for your machine.
+This checks your Node runtime and `@deepseek-ai/dsh` installation and prints the exact **Executable** and **Arguments** paths for your machine.
 
 ### 3. Sign in to DeepSeek (once)
 

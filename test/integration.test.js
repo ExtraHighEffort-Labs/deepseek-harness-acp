@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { DSH_VERSION, installation } from '../src/installation.js';
+import { DSH_MIN_VERSION, DSH_VERSION, installation } from '../src/installation.js';
 import { root, start } from '../fixtures/client.js';
 
-test('matches the installed Harness version and refuses a different release', async t => {
+test('runs on a tested Harness version and refuses an unsupported release', async t => {
   const actual = JSON.parse(await readFile(installation(), 'utf8'));
   assert.equal(actual.name, '@deepseek-ai/dsh');
-  assert.equal(actual.version, DSH_VERSION);
+  // The daily canary tries a newer build on purpose. Every other test decides whether that one works.
+  if (process.env.DSH_ACP_ALLOW_UNTESTED_DSH !== '1') {
+    assert.ok([DSH_VERSION, DSH_MIN_VERSION].includes(actual.version), actual.version + ' is not a tested version');
+  }
   await mkdir(root, { recursive: true });
   const dir = await mkdtemp(join(root, 'version-'));
   const original = process.env.DSH_ACP_ROOT;

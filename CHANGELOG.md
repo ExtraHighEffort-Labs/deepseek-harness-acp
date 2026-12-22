@@ -4,6 +4,11 @@ All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Tested with Harness `0.3.0-rc.4`:** this is now the build the adapter recommends. `0.3.0-rc.2` stays supported and tested, so no upgrade is needed.
+- The daily canary no longer fails only because a newer Harness build exists. It fails when that build breaks something.
+
 ### Fixed
 
 - **Adapter crash on a tool call without arguments:** a model that called `exit_plan_mode` with `null` ended the whole adapter process, dropped every open session on it, and left that session impossible to resume. Such calls now count as calls without arguments, and sessions already affected open again. One event that the adapter cannot show no longer ends the process or blocks a resume; it is logged instead.

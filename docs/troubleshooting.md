@@ -78,7 +78,7 @@ Each check prints one line: `OK`, `WARN` or `FAIL`. `WARN` marks something optio
 Checks:
 
 1. **node** — whether the running Node version is supported (`^24.22.3 || >=26.13.1`).
-2. **harness** — which `@deepseek-ai/dsh` build the adapter would use and where. A later `0.3.x` build than the tested `0.3.0-rc.2` shows `WARN` (untested); no usable build shows `FAIL` with each candidate location and why it was refused.
+2. **harness** — which `@deepseek-ai/dsh` build the adapter would use and where. A `0.3.x` build other than the tested `0.3.0-rc.2` and `0.3.0-rc.4` shows `WARN` (untested); no usable build shows `FAIL` with each candidate location and why it was refused.
 3. **harness-home** — the resolved Harness home and whether the adapter folder exists there.
 4. **billing** — whether the account-only billing marker exists and whether the API-key override is set.
 5. **sign-in** — whether a DeepSeek account or an allowed saved API key is available. It only reads status; it does not open a session or call a model.

@@ -1,13 +1,13 @@
 # ![DeepSeek Harness ACP](assets/banner.svg)
 
 [![CodeBuild checks](https://img.shields.io/badge/CodeBuild-Linux%20%2B%20Windows-315272)](CONTRIBUTING.md#codebuild-checks)
-[![Beta v0.0.103](https://img.shields.io/badge/beta-v0.0.103-0f766e)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases)
+[![Stable v0.0.103](https://img.shields.io/badge/stable-v0.0.103-0f766e)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.103)
 [![ACP v2 preview and v1](https://img.shields.io/badge/ACP-v2%20preview%20%2B%20v1-5556ae)](docs/architecture.md#acp-v2-vs-v1-protocol-coverage)
 [![MIT license](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
 
 Connect **DeepSeek Harness** to **T3 Code** or another [Agent Client Protocol](https://agentclientprotocol.com/) client. Review plans and diffs, approve commands, and follow teammates on a shared task board without leaving your editor.
 
-This is the **0.0.103 beta**. For published builds, see [ExtraHighEffort Labs releases](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases). The maintainer promotes an approved release branch to `prod` separately.
+[**0.0.103**](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.103) is the latest stable release. Verified on Linux and Windows. macOS is unverified.
 
 [Quick start](#quick-start) · [User guide](docs/guide.md) · [Troubleshooting](docs/troubleshooting.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
@@ -17,7 +17,7 @@ You need npm and a supported Node.js runtime (`^24.22.3 || >=26.13.1`). On Windo
 
 ### 1. Install Harness and the adapter
 
-For the beta, [verify the 0.0.103 archive](docs/setup.md#verify-the-download) and run the command for your platform in the download folder. If the beta is unavailable, use the [published 0.0.102 build](docs/setup.md#install-00102).
+[Download the archive](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.103/deepseek-harness-acp-0.0.103.tgz) and [checksum](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.103/deepseek-harness-acp-0.0.103.tgz.sha256). [Verify the download](docs/setup.md#verify-the-download), then run the command for your platform in the download folder. Back up your Harness home before upgrading.
 
 **macOS and Linux**
 

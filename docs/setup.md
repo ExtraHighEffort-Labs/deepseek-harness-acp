@@ -14,7 +14,7 @@ On Windows x64, `--print-config` prefers the adapter’s bundled Node.js runtime
 
 ## Verify the download
 
-Choose the **0.0.103** beta from [ExtraHighEffort Labs releases](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases) when available, or use the archive and checksum supplied with the candidate. Download both `deepseek-harness-acp-0.0.103.tgz` and `deepseek-harness-acp-0.0.103.tgz.sha256` to the same folder. Check the digest against the release notes before installing.
+From the [0.0.103 release](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.103), download both `deepseek-harness-acp-0.0.103.tgz` and `deepseek-harness-acp-0.0.103.tgz.sha256` to the same folder. Check the digest against the release notes before installing.
 
 | Platform | Run in the download folder |
 | --- | --- |
@@ -24,7 +24,7 @@ Choose the **0.0.103** beta from [ExtraHighEffort Labs releases](https://github.
 
 Continue only if the command reports `OK` or `True` and the digest matches the release notes. A checksum mismatch means you should download the archive again.
 
-## Test the 0.0.103 candidate
+## Try 0.0.103 without a global install
 
 To keep your current global installation, start in an empty directory containing the verified archive. With [Harness installed](#compatibility), run the following commands. Use `npm.cmd` on Windows if needed.
 

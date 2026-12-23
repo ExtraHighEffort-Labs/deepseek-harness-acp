@@ -2,9 +2,9 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
-## [0.0.103] - Beta candidate
+## [0.0.103] - 2026-12-23
 
-Keep a backup of your Harness home before testing the beta with existing conversations. See [session backup and repair](docs/sessions.md#back-up-and-repair-the-index) for the scope of an index snapshot.
+Keep a backup of your Harness home before upgrading an existing installation. See [session backup and repair](docs/sessions.md#back-up-and-repair-the-index) for the scope of an index snapshot.
 
 ### Added
 

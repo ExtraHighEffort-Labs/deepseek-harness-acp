@@ -96,6 +96,16 @@ export class Turn extends PromptTurn {
     });
   }
 
+  // Keep startup status out of the answer and the model's reasoning. Only
+  // clients that advertise session.notices can receive a user-facing notice.
+  starting(notices) {
+    if (this.signal.aborted) return;
+    this.#update(notices
+      ? { sessionUpdate: 'notice', severity: 'info', title: 'DeepSeek Harness is still starting' }
+      : { sessionUpdate: 'session_info_update', updatedAt: new Date().toISOString(),
+        _meta: { 'deepseek-harness-acp/worker': 'starting' } });
+  }
+
   #text(type, text) {
     if (!text || this.signal.aborted) return;
     this.#update({

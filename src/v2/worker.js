@@ -1,4 +1,6 @@
 import { syncTitle } from './admin/title.js';
+import { linkRecord, outcome, savedLinks } from './history.js';
+import { readPage } from './pages.js';
 import { replayPrompts } from './images.js';
 import { permissionState } from './permissions.js';
 import { presentation } from './presentation.js';
@@ -9,19 +11,20 @@ import { observeJobs, savedOutputs } from './terminals.js';
 import { cancelEvidence, cancelRecord } from './tool-cancel.js';
 
 const displayRecord = 'plugin:deepseek-harness-acp/display';
+const usageRecord = 'plugin:deepseek-harness-acp/usage';
 
 // Filter here, inside the private Harness process. Replay never needs
 // request headers, developer messages, synthetic context, or model errors.
 // `prompts` holds the direct user prompts, rebuilt from this session's own log,
 // and `outputs` what its commands printed, if their tool results don't have it.
-function historical(event, pluginRecordOf, prompts, outputs) {
+function historical(event, pluginRecordOf, prompts, outputs, links) {
   const { type, data, surfaceOp, seq } = event;
   if (surfaceOp && surfaceOp !== 'append') return;
   switch (type) {
     case 'user/message': {
       const content = prompts.get(seq);
       if (!content) return;
-      return { type, seq, data: { id: data.id, content } };
+      return { type, seq, data: { id: data.id, content, fields: links.get(data.id) } };
     }
     case 'assistant/message':
       return { type, seq, data: { message: { content: data.message.content.filter(b =>
@@ -67,7 +70,91 @@ function historical(event, pluginRecordOf, prompts, outputs) {
   }
 }
 
+// Report the native meter's current context, not a sum of successive calls.
+// An unavailable measurement must never interrupt a turn or imply zero cost.
+function usage(scope, session, reported) {
+  if (!reported) return;
+  let used, size;
+  try {
+    size = session.requestContext()?.contextWindow;
+    used = scope.get('tokenMeter')?.measure(session)?.totalTokens;
+  } catch { /* Some custom profiles have no token meter. */ }
+  if (!Number.isSafeInteger(used) || used < 0) used = reported.totalTokens;
+  if (!Number.isSafeInteger(used) || used < 0) return;
+  return { used, size: Number.isSafeInteger(size) && size > 0 ? size : null };
+}
+
+// An unmetered turn leaves the last reading on screen. Measuring the whole
+// session again would include newer input, even after a failed turn.
+function readings(scope, session, pluginRecordOf) {
+  let seq, reported, saved, inserted = false, stopReason;
+  function observe(event) {
+    const { type, surfaceOp, data } = event;
+    if (surfaceOp && surfaceOp !== 'append') return;
+    if (type === 'assistant/message' && surfaceOp === 'append' && data.usage) {
+      seq = event.seq;
+      reported = data.usage;
+      saved = undefined;
+    } else if (type === usageRecord) {
+      saved = pluginRecordOf(event)?.data;
+    } else if (type === 'turn/start') inserted = false;
+    else if (type === 'user/message' && data.source?.kind === 'user') {
+      inserted = true;
+      stopReason = undefined;
+    } else if (type === 'turn/end' && inserted) {
+      stopReason = outcome(data.reason);
+      inserted = false;
+    }
+  }
+  function append(events) {
+    const meter = reported && saved && saved.seq === seq && Number.isSafeInteger(saved.used) && saved.used >= 0 &&
+      (saved.size === null || (Number.isSafeInteger(saved.size) && saved.size > 0))
+      ? { used: saved.used, size: saved.size } : usage(scope, session, reported);
+    if (meter) events.push({ type: 'acp/usage', data: meter });
+    if (stopReason) events.push({ type: 'acp/outcome', data: { stopReason } });
+  }
+  return { observe, append };
+}
+
+// A state-only resume needs the current board, child associations, and exact
+// evidence for any unconfirmed receipts. Leave transcript content in Harness.
+async function overview(scope, session, pluginRecordOf, pending) {
+  const wanted = new Set(pending);
+  const inserted = [];
+  const state = new Map();
+  const latest = readings(scope, session, pluginRecordOf);
+  const count = session.seq;
+  for (let from = 0; from < count; from += 128) {
+    for (const event of await session.readEvents(from, Math.min(from + 128, count))) {
+      const { type, surfaceOp, data } = event;
+      if (surfaceOp && surfaceOp !== 'append') continue;
+      latest.observe(event);
+      if (type === 'user/message' && data.source?.kind === 'user' && wanted.has(data.id)) {
+        inserted.push({ type, data: { id: data.id } });
+      }
+      if (!['team/mode', 'team/task', 'todo/write', teammateRecord].includes(type)) continue;
+      const entry = historical(event, pluginRecordOf);
+      if (entry) state.set(type + ':' + (entry.data.task?.id ?? entry.data.id ?? ''), entry);
+    }
+  }
+  const events = [...state.values()];
+  latest.append(events);
+  return { count, events, inserted };
+}
+
 export function supplement(scope, events, provider, { appendPluginRecord, pluginRecordOf }, sandbox) {
+  scope.on('session/event', (session, { type, data, surfaceOp, seq }) => {
+    if (type !== 'assistant/message' || surfaceOp !== 'append') return;
+    const update = usage(scope, session, data.usage);
+    if (!update) return;
+    events.notify('acp/usage', { sessionId: session.id, ...update });
+    // Harness forbids appending inside a session/event callback. Save only
+    // the two public counts and the native message position after publication.
+    queueMicrotask(() => {
+      try { appendPluginRecord(session, usageRecord, { seq, ...update }); }
+      catch { /* Replay can still use the native usage. */ }
+    });
+  });
   const shellReturned = observeJobs(scope, events, appendPluginRecord);
   const applySystemPrompt = installSystemPrompt(scope);
   const applyRoots = installRoots(scope);
@@ -137,15 +224,31 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
     const agent = scope.agents.get(sessionId);
     if (!agent) throw new Error('Inactive session');
     switch (action) {
+      case 'linkDetails':
+        appendPluginRecord(agent.session, linkRecord, { messageId: message.messageId, fields: message.fields });
+        return {};
       case 'interruptTeammate':
         return team.interrupt(message.id, message.runId);
       case 'stopJob':
         return scope.get('jobs')?.kill(message.jobId, agent.id, message.reason ?? 'Cancelled from ACP') === 'requested';
+      case 'overview':
+        return overview(scope, agent.session, pluginRecordOf, message.pending);
       case 'history': {
-        const log = await agent.session.readEvents();
+        // A deferred replay reads only the prefix that existed on reconnect.
+        const part = message.page && await readPage(agent.session, sessionId, message.page);
+        if (part?.invalid) return part;
+        const log = part?.log ?? await agent.session.readEvents(0, message.count);
+        const current = !part && message.count === undefined;
         const prompts = await replayPrompts(log, scope.get('attachments'));
         const outputs = savedOutputs(log, pluginRecordOf);
-        return log.map(event => historical(event, pluginRecordOf, prompts, outputs)).filter(Boolean);
+        const links = savedLinks(log, pluginRecordOf);
+        const result = log.map(event => historical(event, pluginRecordOf, prompts, outputs, links)).filter(Boolean);
+        if (current) {
+          const latest = readings(scope, agent.session, pluginRecordOf);
+          log.forEach(latest.observe);
+          latest.append(result);
+        }
+        return part ? { events: result, page: part.page } : result;
       }
       case 'title':
         return syncTitle(scope.get('sessionTitle'), agent.session, message);

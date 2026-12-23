@@ -3,9 +3,11 @@ import { once } from 'node:events';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { fromHarness } from './installation.js';
 import { lineScrubber, log } from './log.js';
-import { admitRoute } from './v2/auth/billing.js';
+import { admitRoute, credentialGuard } from './v2/auth/billing.js';
+import { starts } from './v2/resources.js';
 
 export const MODEL = 'deepseek-flash';
+const startupTimeout = 30_000;
 
 const refusedPrompt = () => RequestError.invalidParams(undefined,
   'Harness cannot use this system prompt, because its own configuration has a complete one.');
@@ -24,7 +26,10 @@ export class Harness {
   #closing;
   #active;
   #startup;
+  #admission = new AbortController();
+  #booted = false;
   #sessionId;
+  #checkRoute;
   #submitted = false;
   #controls = new Map();
   #nextKey = 0;
@@ -33,7 +38,7 @@ export class Harness {
   // questions: a v2 client renders form elicitations, so offer ask_user_question.
   constructor(manifest, cwd, sessionId, config, onJob, onExit, questions = false) {
     this.#sessionId = sessionId;
-    this.#startup = this.#open(manifest, cwd, config, onJob, onExit, questions);
+    this.#startup = starts.run(() => this.#open(manifest, cwd, config, onJob, onExit, questions), this.#admission.signal);
     // Every caller awaits it. A process closed before then needs no report.
     this.#startup.catch(() => {});
   }
@@ -42,11 +47,13 @@ export class Harness {
   get usable() { return !this.#closing && !!this.#child?.connected; }
 
   async #open(manifest, cwd, config, onJob, onExit, questions) {
+    const started = performance.now();
     const { JsonRpcLineTransport } = await fromHarness(manifest, 'dsh-sdk-protocol');
     if (this.#closing) throw new Error('Closed during startup');
     const args = config ? [manifest, 'v2', ...(questions ? ['questions'] : []),
       ...(config.teamwork === true ? ['teamwork'] : [])] : [manifest];
     const watchStderr = log.enabled;
+    const unchanged = credentialGuard(manifest);
     const child = this.#child = fork(new URL('./worker.js', import.meta.url), args, {
       // Explicit, so that the child gets exactly what this process uses as its environment.
       cwd, env: process.env, windowsHide: true, execArgv: [],
@@ -104,7 +111,7 @@ export class Harness {
     });
     rpc.start();
 
-    const signal = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.timeout(startupTimeout);
     const workerPid = child.pid;
     let ready;
     try {
@@ -116,19 +123,27 @@ export class Harness {
       if (ready?.type !== 'ready' || !['deepseek-account', 'deepseek-official'].includes(ready.provider)) {
         throw new Error('Missing live plugin or unknown model route');
       }
+      this.#booted = true;
       // Before any prompt can run. Throws for a route that the user has not approved.
-      admitRoute(manifest, ready.provider);
+      this.#checkRoute = () => {
+        admitRoute(manifest, ready.provider);
+        unchanged();
+      };
+      this.#checkRoute();
       const result = await rpc.request('initialize', {
         cwd, provider: ready.provider, model: config?.model ?? MODEL, approvalRequests: true,
         ...(config && { reasoningEffort: config.thought_level, capabilities: { userQuestions: true } }),
       }, signal);
       if (result?.serverInfo?.name !== 'deepseek-harness-sdk-runtime') throw new Error('Unexpected runtime');
+      log.info('worker/ready', { sessionId: this.#sessionId, workerPid, startupMs: Math.round(performance.now() - started) });
     } catch (error) {
       const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
       log.error('worker/startup-failed', error, {
         sessionId: this.#sessionId, workerPid, ...(timeout && { reason: 'timeout' }),
         ...(ready?.provider && { provider: ready.provider }),
       });
+      if (timeout) throw new RequestError(-32603,
+        'DeepSeek Harness did not start within 30 seconds. No prompt was sent. Check the installation with --doctor.');
       throw error;
     }
   }
@@ -214,7 +229,10 @@ export class Harness {
     return unavailable;
   }
 
-  history() { return this.#control('history'); }
+  history(count) { return this.#control('history', { count }); }
+  historyPage(page) { return this.#control('history', { page }); }
+  linkDetails(messageId, fields) { return this.#control('linkDetails', { messageId, fields }); }
+  overview(pending) { return this.#control('overview', { pending }); }
   permissions(selection) { return this.#control('permissions', { selection }); }
   interruptTeammate(id, runId) { return this.#control('interruptTeammate', { id, runId }); }
   title(title, titledAt) { return this.#control('title', { title, titledAt }); }
@@ -244,11 +262,16 @@ export class Harness {
     }
   }
 
-  async run(turn, contentBlocks) {
+  async run(turn, contentBlocks, { onStarting, beforeSubmit, onDispatch, onReceipt } = {}) {
     // A prompt cancelled during the start ends at once. The start goes on for the next one.
     const stopped = Promise.withResolvers();
     turn.signal.addEventListener('abort', stopped.resolve, { once: true });
-    if (!turn.signal.aborted) await Promise.race([this.#startup, stopped.promise]);
+    if (turn.signal.aborted) return;
+    // V1 has no running state. Report a slow boot only while waiting for the
+    // worker, never during inference or after the client has cancelled.
+    const progress = onStarting && setTimeout(onStarting, startupTimeout / 2);
+    try { await Promise.race([this.#startup, stopped.promise]); }
+    finally { clearTimeout(progress); }
     if (turn.signal.aborted) return;
     this.#active = turn;
     const sessionId = this.#sessionId;
@@ -263,8 +286,21 @@ export class Harness {
     };
     turn.signal.addEventListener('abort', cancel, { once: true });
     try {
+      if (beforeSubmit) {
+        await beforeSubmit();
+        if (turn.signal.aborted) return;
+      }
+      // Another app can sign in or out while a turn waits for approval or
+      // a reservation. Leave no async gap between this check and dispatch.
+      try { this.#checkRoute(); }
+      catch (error) {
+        await this.close();
+        throw error;
+      }
+      onDispatch?.();
       const receipt = await this.#rpc.request('session/prompt', { sessionId, contentBlocks });
       if (!receipt?.messageId) throw new Error('Missing enqueue receipt');
+      onReceipt?.(receipt.messageId);
       turn.receipt(receipt.messageId);
       this.#submitted = true;
       if (turn.signal.aborted) cancel();
@@ -285,9 +321,17 @@ export class Harness {
   }
 
   async #dispose() {
+    this.#admission.abort();
     if (!this.#child) await this.#startup.catch(() => {});
     if (!this.#child) return;
     const child = this.#child;
+    // Until the profile is ready there is no SDK session to flush and no
+    // shutdown handler to answer. A cancelled open can release its claim now.
+    if (!this.#booted) {
+      child.kill();
+      await this.#closed;
+      return;
+    }
     // Use SDK shutdown to dispose agents and flush session persistence.
     // A child that never became ready can still stop on stdin EOF.
     if (!child.stdin.destroyed) {

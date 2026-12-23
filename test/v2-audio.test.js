@@ -280,6 +280,18 @@ test('local programs start in their own folder, with no secrets and a short leas
   await assert.rejects(run(join(scratch, 'missing.exe'), [], { input: '', signal: AbortSignal.timeout(10_000) }), { code: 'ENOENT' });
 });
 
+test('Windows helper scratch is private and removed even if the process leaves files',
+  { skip: process.platform !== 'win32', timeout: 15_000 }, async () => {
+    const code = 'const fs=require("node:fs");const path=require("node:path");' +
+      'fs.writeFileSync(path.join(process.env.TEMP,"__PSScriptPolicyTest_fixture.ps1"),"fixture");' +
+      'process.stdout.write(process.env.TEMP);';
+    const { output } = await run(process.execPath, ['-e', code], { input: '', signal: AbortSignal.timeout(5000) });
+    const folder = output.toString();
+    assert.equal(dirname(folder), temporary);
+    await assert.rejects(stat(folder), { code: 'ENOENT' });
+    assert.deepEqual(await readdir(temporary), []);
+  });
+
 test('recordings take turns and can leave the line', { skip: noVoice, timeout: 30_000 }, async () => {
   const controller = new AbortController();
   const finished = [];

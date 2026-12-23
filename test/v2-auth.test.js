@@ -384,6 +384,54 @@ test('Harness does not outlive the adapter', { timeout }, async t => {
   await assert.rejects(fetch(site.callback()));
 });
 
+test('an external sign-in invalidates an open key worker even without an account-only marker', { timeout }, async t => {
+  const box = await accountHome(t);
+  await box.save({ apiKey: true });
+  const site = await platform(box);
+  const client = await connect(box, { stdio: true, env: site.env });
+  const { sessionId } = await client.call('session/new', { cwd: dirname(box.home) });
+  const ask = text => client.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+  await ask('warm');
+  await client.sent(m => m.params?.update?.state === 'idle');
+  assert.equal(site.called('messages')[0].key, key);
+  // The external app updates only the shared credentials, not ACP state.
+  await box.save({ account: true, apiKey: true, issuer: site.origin });
+  assert.equal(existsSync(join(box.home, note)), false);
+  await assert.rejects(ask('must not use the old key'), { code: -32000, message: /credentials changed/i });
+  assert.equal(site.called('messages').length, 1);
+  assert.deepEqual(site.outside, []);
+  await client.close();
+});
+
+test('sign-in and sign-out block a warm key worker before the next HTTP request', { timeout }, async t => {
+  const box = await accountHome(t);
+  await box.save({ apiKey: true });
+  const site = await platform(box);
+  const client = await connect(box, {
+    stdio: true, env: { ...optIn, ...site.env },
+    visit({ url }) {
+      assert.ok(url.startsWith(site.origin + '/'));
+      void approve(url);
+      return 'accept';
+    },
+  });
+  const start = async () => (await client.call('session/new', { cwd: dirname(box.home) })).sessionId;
+  const send = sessionId => client.call('session/prompt', { sessionId, idempotencyKey: 'one',
+    prompt: [{ type: 'text', text: 'Must never bill a key' }] });
+  const workers = [await start(), await start()];
+  for (const sessionId of workers) {
+    await client.call('session/set_config_option', { sessionId, type: 'id', configId: 'permissions', value: 'read-only' });
+  }
+  assert.deepEqual(await client.login(), {});
+  await assert.rejects(send(workers[0]), refused);
+  await client.call('auth/logout');
+  await assert.rejects(send(workers[1]), refused);
+  await assert.rejects(start(), refused);
+  assert.deepEqual(site.called('messages'), []);
+  assert.deepEqual(site.outside, []);
+  await client.close();
+});
+
 test('the whole adapter signs in and out, and then bills the API key only with approval', { timeout }, async t => {
   const box = await accountHome(t);
   await box.save({ apiKey: true });

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { TerminalOutput } from './terminal-output.js';
 
-const limit = 64 * 1024;
 const shells = ['pwsh', 'bash'];
 const outputRecord = 'plugin:deepseek-harness-acp/output';
 
@@ -25,10 +25,11 @@ export function observeJobs(scope, events, appendPluginRecord) {
   // Harness logs what a command printed only in its tool's result. A command that
   // was stopped or outlasts its tool isn't there, so keep the output for replay.
   function finish(jobId, record) {
-    if (!record.exitStatus || (record.call && !record.returned)) return;
+    if (!record.exitStatus || !record.returned) return;
     seen.delete(jobId);
-    if (!record.unlogged || !record.call) return;
-    const output = new StringDecoder('utf8').write(Buffer.concat(record.bytes));
+    // The ordinary tool result also loses the tail above its own text limit.
+    if (!record.unlogged && record.output.size <= 32_768) return;
+    const output = record.output.bytes().toString();
     try { appendPluginRecord(record.call.session, outputRecord, { jobId, output, exitStatus: record.exitStatus }); }
     catch { /* Replay then shows the text of the tool's result. */ }
   }
@@ -36,7 +37,9 @@ export function observeJobs(scope, events, appendPluginRecord) {
   jobs.events.subscribe({ owners: 'scope' }, event => {
     if (event.type === 'registered') {
       const { id, owner, kind } = event.job;
-      if (owner && shells.includes(kind)) seen.set(id, { owner, cursor: 0, bytes: [], call: calls.get(id) });
+      if (owner && shells.includes(kind) && calls.has(id)) {
+        seen.set(id, { owner, cursor: 0, output: new TerminalOutput(), call: calls.get(id) });
+      }
       calls.delete(id);
       return;
     }
@@ -45,21 +48,24 @@ export function observeJobs(scope, events, appendPluginRecord) {
     const record = seen.get(jobId);
     if (!record || record.exitStatus) return;
     const sessionId = record.owner;
-    if (record.cursor < limit) {
-      const read = jobs.readAt(jobId, record.cursor, sessionId);
-      const text = read.chunks.map(c => (c.gapBefore ? '\n[Output gap]\n' : '') + c.text).join('');
-      const bytes = Buffer.from(text).subarray(0, limit - record.cursor);
-      record.cursor = read.next;
-      if (bytes.length) {
-        if (record.call) record.bytes.push(bytes);
-        events.notify('acp/job', { sessionId, jobId, data: bytes.toString('base64') });
-      }
+    const read = jobs.readAt(jobId, record.cursor, sessionId);
+    record.cursor = read.next;
+    const bytes = Buffer.from(read.chunks.map(c => (c.gapBefore ? '\n[Output gap]\n' : '') + c.text).join(''));
+    const truncated = record.output.truncated;
+    record.output.append(bytes);
+    if (bytes.length && !record.output.truncated) {
+      events.notify('acp/job', { sessionId, jobId, data: bytes.toString('base64') });
+    } else if (!truncated && record.output.truncated && event.type === 'output') {
+      // Show the gap even while a long-running command is still active.
+      events.notify('acp/job', { sessionId, jobId, replacement: record.output.bytes().toString('base64') });
     }
     if (event.type === 'settled') {
       const exitStatus = Number.isInteger(event.job.exitCode) ? { exitCode: event.job.exitCode } : {};
       record.exitStatus = exitStatus;
       record.unlogged ||= event.job.status === 'killed';
-      events.notify('acp/job', { sessionId, jobId, exitStatus });
+      // Replace the preview once more at exit without sending every tail change.
+      events.notify('acp/job', { sessionId, jobId, exitStatus,
+        ...(record.output.truncated && { replacement: record.output.bytes().toString('base64') }) });
       finish(jobId, record);
     }
   });
@@ -93,8 +99,8 @@ export function savedOutputs(log, pluginRecordOf) {
 // Terminal lifetimes can outlast the tool's result and even its foreground
 // turn. Live and replayed output use the same bounded byte buffer.
 export class DisplayTerminal {
-  #bytes = [];
-  #size = 0;
+  #output = new TerminalOutput();
+  #decoder = new StringDecoder('utf8');
   #emit;
   #info;
   #ended = false;
@@ -116,24 +122,36 @@ export class DisplayTerminal {
   get reference() { return { type: 'terminal', terminalId: this.terminalId }; }
 
   output(data) {
-    if (this.#ended || !data || this.#size >= limit) return;
-    const bytes = Buffer.from(data, 'base64').subarray(0, limit - this.#size);
-    this.#size += bytes.length;
-    this.#bytes.push(bytes);
-    this.#emit({ sessionUpdate: 'terminal_output_chunk', terminalId: this.terminalId, data: bytes.toString('base64') });
+    if (this.#ended || !data) return;
+    const bytes = Buffer.from(this.#decoder.write(Buffer.from(data, 'base64')));
+    if (!bytes.length) return;
+    this.#output.append(bytes);
+    if (!this.#output.truncated) {
+      this.#emit({ sessionUpdate: 'terminal_output_chunk', terminalId: this.terminalId, data: bytes.toString('base64') });
+    }
+  }
+
+  replace(data) {
+    if (this.#ended) return;
+    this.#output = new TerminalOutput();
+    this.#output.append(Buffer.from(data, 'base64'));
+    this.#emit({ sessionUpdate: 'terminal_update', terminalId: this.terminalId, output: this.#snapshotOutput() });
   }
 
   complete(exitStatus, output, cwd) {
     if (this.#ended) return;
-    if (!this.#size && output) this.output(Buffer.from(output).toString('base64'));
+    if (!this.#output.size && output) this.output(Buffer.from(output).toString('base64'));
     this.#ended = true;
+    const final = this.#snapshotOutput();
     const update = { sessionUpdate: 'terminal_update', terminalId: this.terminalId,
-      exitStatus, capabilities: null, ...(cwd && { cwd }) };
-    this.#info = { ...this.#info, ...update };
+      exitStatus, capabilities: null, ...(cwd && { cwd }),
+      ...(this.#output.truncated && { output: final }) };
+    this.#info = { ...this.#info, ...update, output: final };
+    this.#output = this.#decoder = undefined;
     this.#emit(update);
   }
 
-  snapshot() {
-    return { ...this.#info, output: { data: Buffer.concat(this.#bytes, this.#size).toString('base64') } };
-  }
+  #snapshotOutput() { return { data: this.#output.bytes().toString('base64') }; }
+
+  snapshot() { return this.#ended ? this.#info : { ...this.#info, output: this.#snapshotOutput() }; }
 }

@@ -31,6 +31,7 @@ export class V2Turn extends PromptTurn {
       return;
     }
     if (method === 'acp/dispatch') return transcript.dispatch(params.callId);
+    if (method === 'acp/usage') return transcript.usage(params);
     if (method === 'acp/team') return this.#session.teammates.event(params);
     if (method === 'acp/display') return transcript.display(params.callId, params.detail);
     if (method === 'user-question.cancelled') {

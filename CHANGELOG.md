@@ -2,6 +2,37 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
+## [0.0.103] - Beta candidate
+
+Keep a backup of your Harness home before testing the beta with existing conversations. See [session backup and repair](docs/sessions.md#back-up-and-repair-the-index) for the scope of an index snapshot.
+
+### Added
+
+- ACP v2 clients receive the current token usage and context window when Harness reports them.
+- ACP v1 clients get a startup update if Harness takes 15 seconds to load. The optional diagnostics log records worker startup time.
+- ACP v2 releases idle workers after five minutes and keeps up to two warm per connection. Sessions reopen on demand. Both limits are configurable.
+- Waiting prompts have count and byte limits. A full queue reports a retryable error before a new submission reaches Harness.
+- The adapter limits concurrent worker starts and shares a memory allowance between idle transcripts and queued prompts. ACP v2 clients can request runtime counters and pages of conversation history.
+- Use [session commands](docs/sessions.md) to list, inspect, export and import conversations, back up the index or repair damaged fields. `--doctor --json` reports the results of the same checks as the text report.
+
+### Fixed
+
+- Cancelled opens and reconnects release provisional workers and claims. Cancelled queued settings no longer change the model or title.
+- Cancelling a setting while SQLite is busy restores the previous selection. Idle sessions retry pending writes after a lock clears and release eligible workers without another prompt.
+- One damaged directory list or attachment layout no longer hides other sessions or messages. Reopening a conversation restores the last stop reason and saved resource link details.
+- Temporary index failures preserve attachment types on reconnect even when the client supplied no retry key.
+- Long terminal output keeps the beginning and end with a visible omission marker and intact UTF-8 characters.
+- Open sessions recheck account-only billing before every prompt.
+- When another Harness app changes the saved credentials, an open worker stops before sending another prompt on the old route.
+- Concurrent clients retry brief SQLite contention without rerunning a prompt. Settings changes report success only after the index stores them.
+- Reattaching without replay leaves past messages and pictures in Harness until the client requests history.
+- Windows audio helpers clean up their own temporary directories after cancellation.
+- Keyed prompts reserve their retry ID before submission. Recovery checks the original native message before confirming a retry.
+- Closing or deleting a session retries brief index locks before returning an error. If the index stays busy, the adapter continues releasing the lock in the background.
+- Reconnecting keeps the last reported context reading even after an unmetered or failed turn.
+- MCP tools keep their server names when a similar name joins or leaves a session.
+- Session listing uses indexed pages and includes active sessions.
+
 ## [0.0.102] - 2026-12-22
 
 ### Changed

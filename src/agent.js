@@ -17,7 +17,7 @@ const configOptions = [{
 function createV1() {
   const sessions = new Map();
   const app = new AgentApp();
-  let manifest;
+  let manifest, notices;
 
   function session(id) {
     const state = sessions.get(id);
@@ -27,6 +27,7 @@ function createV1() {
 
   app.onRequest('initialize', ({ params }) => {
     if (params.protocolVersion < 1) throw RequestError.unsupportedProtocolVersion(params.protocolVersion, [1]);
+    notices = !!params.clientCapabilities?.session?.notices;
     try { manifest = installation(); } catch (error) {
       if (error instanceof InstallationError) throw new RequestError(-32603, error.message);
       throw new RequestError(-32603, 'Install @deepseek-ai/dsh@' + DSH_VERSION + ' globally or set DSH_ACP_ROOT.');
@@ -88,7 +89,7 @@ function createV1() {
     }, { once: true });
     try {
       try {
-        await harness.run(turn, content);
+        await harness.run(turn, content, { onStarting: () => turn.starting(notices) });
       } catch (error) {
         log.error('session/turn-failed', error, { sessionId, protocol: 1 });
         await retire();

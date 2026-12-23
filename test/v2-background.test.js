@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { updates, v2 } from '../fixtures/v2-client.js';
-import { observeJobs, savedOutputs } from '../src/v2/terminals.js';
+import { DisplayTerminal, observeJobs, savedOutputs } from '../src/v2/terminals.js';
+import { boundedOutput } from '../src/v2/terminal-output.js';
 
 const timeout = 60_000;
 const windows = process.platform === 'win32';
@@ -112,11 +113,52 @@ test('saved output has a size limit, ends in a whole character and never breaks 
     h.end('job', text);
     return h.saved()[0]?.[1].output;
   };
-  const cut = run(harness(), 'a' + '🥝'.repeat(20_000));
-  assert.equal(cut, 'a' + '🥝'.repeat(16_383));
+  const cut = run(harness(), 'a' + '🥝'.repeat(20_000) + 'failed');
+  assert.match(cut, /^a🥝+\n\[Output truncated — middle omitted\]\n🥝+failed$/u);
+  assert.ok(Buffer.byteLength(cut) <= 65_536);
   assert.equal(run(harness(), ''), '');
   assert.equal(run(harness({ full: true }), 'text'), undefined);
   assert.equal(run(harness({ origin: 'subagent' }), 'text'), undefined);
+});
+
+test('a long terminal preserves the first and last lines at arbitrary byte boundaries', () => {
+  const sample = 'begin\n' + '🌱x'.repeat(40_000) + '\nfinal error\n';
+  const data = Buffer.from(sample);
+  const expected = boundedOutput(sample);
+  assert.equal(boundedOutput('a'.repeat(65_536)), 'a'.repeat(65_536));
+  assert.ok(Buffer.byteLength(expected) <= 65_536);
+  assert.ok(expected.startsWith('begin\n') && expected.endsWith('\nfinal error\n'));
+  assert.match(expected, /Output truncated/);
+  assert.doesNotMatch(expected, /\uFFFD/);
+  for (const size of [109, 32769, 65536, data.length]) {
+    const updates = [];
+    const terminal = new DisplayTerminal({ toolCallId: 't', rawInput: { command: 'example' } },
+      process.cwd(), 'j', update => updates.push(update));
+    terminal.start();
+    for (let at = 0; at < data.length; at += size) {
+      terminal.output(data.subarray(at, at + size).toString('base64'));
+    }
+    terminal.complete({ exitCode: 1 });
+    assert.equal(shells(updates).terminals['shell:t'].output, expected);
+    assert.equal(Buffer.from(terminal.snapshot().output.data, 'base64').toString(), expected);
+    assert.equal(terminal.snapshot().exitStatus.exitCode, 1);
+  }
+});
+
+test('a foreground command keeps the end of long output live and after reopening', { timeout }, async t => {
+  const c = await v2(t);
+  // Let Harness publish the first block before the second fills its own
+  // 64,000-character job history. The adapter sees both blocks.
+  const input = command("Write-Output 'begin'; Write-Output ('x' * 40000); Start-Sleep -Milliseconds 500; " +
+    "Write-Output ('y' * 35000); Write-Output 'final-error'; exit 1",
+    "echo begin; printf '%040000d\\n' 0; sleep 1; printf '%035000d\\n' 0; echo final-error; exit 1");
+  const live = shells((await c.turn(2, input)).messages);
+  const [term] = Object.values(live.terminals);
+  assert.ok(term.output.includes('begin') && term.output.includes('final-error'));
+  assert.match(term.output, /Output truncated/);
+  assert.ok(Buffer.byteLength(term.output) <= 65_536);
+  assert.equal(term.exitStatus.exitCode, 1);
+  assert.deepEqual(await reopened(t, c), live);
 });
 
 const settled = (_, all) => updates(all).some(u => u.exitStatus) &&

@@ -25,6 +25,17 @@ function projection(request, notify) {
 
 const selected = optionId => ({ outcome: { outcome: 'selected', optionId } });
 
+test('a startup notice is separate from assistant output and stops on cancellation', async () => {
+  const { turn, updates } = projection();
+  turn.starting(true);
+  turn.cancel();
+  turn.starting(true);
+  assert.deepEqual(await turn.finish(), { stopReason: 'cancelled' });
+  assert.deepEqual(updates, [
+    { sessionUpdate: 'notice', severity: 'info', title: 'DeepSeek Harness is still starting' },
+  ]);
+});
+
 test('a committed assistant message supplies missing blocks without duplicating streamed text', async () => {
   const { turn, send, updates, finish } = projection();
   const message = { content: [{ type: 'text', text: 'Hello' }, { type: 'reasoning', text: 'fixture' }] };

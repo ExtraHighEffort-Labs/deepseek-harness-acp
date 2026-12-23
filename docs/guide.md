@@ -140,9 +140,16 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 ## Session Titles & Deletion
 
 - **Resume (`session/resume`)** opens a saved session in its original workspace. ACP v2 clients can request history from the start with `replayFrom` set to `{"type":"start"}`. Supply extra folders, client MCP servers and custom instructions again when reconnecting.
+- **History.** A saved turn can show its last stop reason, including cancellation, alongside any partial answer. New resource links retain their title, description, MIME type, size and supported annotations. Older links may have only a name and URI.
+- **Move a conversation.** Use the [session commands](sessions.md) to inspect a few turns or import a copy under a new ID. The copy uses the destination's settings.
 - **Rename (`session/set_title`):** Renames an open or saved session (up to 80 bytes following Harness rules). Persists across restarts and overrides generated titles. When also renamed in `dsh web`, the newer user-chosen title wins.
 - **Delete (`session/delete`):** Stops active work and permanently removes the session from the adapter's list so ACP clients can no longer list or resume it. **Deletion applies only to the adapter** — Harness retains its own logs/images and conversations may still appear in `dsh web`.
 - Close the session in any other adapter process before resuming, renaming or deleting it.
+- **Idle sessions.** The adapter keeps ownership when it releases an idle worker. The next turn can take a few seconds to reopen Harness. Active turns, pending approvals, background commands, working teammates and unsaved state keep their workers. See [setup](setup.md) to adjust the limits.
+- **Full queue.** Wait for a turn to finish before retrying a rejected submission. The adapter returns `-32600` with `data.retryable` set to `true`. Reusing a pending or recorded retry key takes no extra queue slot.
+- **Context use.** Clients supporting `usage_update` can display Harness’s latest context reading and window size. If a turn reports no usage, the previous reading stays visible, including after a reconnect. It measures context at the time of that reading. It does not measure cumulative spending.
+- **Retrying a prompt.** ACP v2 clients should reuse the original `idempotencyKey` for the same submission. The adapter reserves that key before sending the prompt to Harness. If the index is busy, the request can fail before submission. If an earlier submission cannot be confirmed, check the transcript and any changes on disk before sending a new prompt. A new key starts new work.
+- **MCP names.** A session reserves each server’s tool prefix across restarts. Adding a similarly named server can give the newcomer a suffix. Removing a server leaves its prefix reserved in that session. Supply the server settings again on resume.
 
 ---
 
@@ -158,6 +165,8 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 
 - Only shell commands can be [cancelled individually](https://agentclientprotocol.com/protocol/v2/tool-calls#cancelling-tool-calls); file edits, searches, and MCP calls cancel with the turn.
 - Cancellation is asynchronous — wait for the final tool/turn status. Commands that finish before cancellation takes effect remain `completed` or `failed`, and partial side effects stay on disk.
+- Clients can use `$/cancel_request` to abandon a pending session open or reconnect, or to withdraw a queued setting or title change. Cancelling a reconnect to an already open session leaves its owner in place.
+- Terminals display up to 64 KiB. For longer output, the final display keeps the beginning and end with a marker in the middle. An output gap means Harness had already dropped part of the stream.
 - A background command that finishes after the reply starts no new turn. The client shows its output and exit code, and the model gets the result with your next prompt.
 - Harness goals, which let the model continue by itself for many rounds, are not available through the adapter, because a client could neither show nor stop those rounds.
 - If a turn does not stop within 5 seconds, the adapter terminates that session's Harness worker (ending its background commands too).
@@ -167,9 +176,11 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 
 ## Account & Billing Safeguards
 
+If another Harness app changes the saved credentials, an existing worker refuses the next prompt before sending it. Reconnect the session to pick up the current billing route. In ACP v1, open a new session.
+
 Before the first account sign-in, Harness can use a saved API key. Once you use a DeepSeek account through the adapter, the following safeguards apply.
 
-- **Account-only latch:** Once the adapter uses or signs out a DeepSeek account, it marks the Harness home **account-only**. If the account is later signed out, model requests stop with a sign-in error instead of silently billing an API key. To explicitly allow API key billing again, set `DSH_ACP_ALLOW_API_KEY=1` or delete the `account-only` marker in the adapter's folder under your Harness home.
+- **Account-only billing.** Once the adapter uses or signs out a DeepSeek account, it marks the Harness home **account-only**. Each worker checks that rule again before submitting a prompt. If a session started on the API key and can no longer use it, the adapter stops that worker and reports a sign-in error. Sign in if needed and retry in a new session. To explicitly allow API key billing again, set `DSH_ACP_ALLOW_API_KEY=1` or delete the `account-only` marker in the adapter’s folder under your Harness home.
 - **No silent retry on API key:** Failed model requests are never retried on an API key.
 - **Web search/fetch billing pin:** In an account worker, [src/v2/auth/web-billing.js](../src/v2/auth/web-billing.js) pins automatic web search and fetch billing to the account in memory and disables the default legacy key fallback without modifying your saved Harness config. (Explicit key billing, custom endpoints/credential references, or `DSH_ACP_ALLOW_API_KEY=1` still permit key charges.)
 - **Account status (`auth/status`):** Reports whether an account or API key is configured and which route will be used — never exposing keys, tokens, names, or email addresses. Slow checks respond `unknown` first and follow up via `auth/status_update`.

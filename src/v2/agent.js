@@ -6,11 +6,13 @@ import { directory, fullyQualified } from '../input.js';
 import { log } from '../log.js';
 import { registerAdmin } from './admin.js';
 import { createAuth } from './auth.js';
-import { mcpEntries } from './config.js';
+import { bindServers, mcpEntries } from './config.js';
 import { contentCapabilities } from './content.js';
 import { normalizeRoots } from './roots.js';
+import { SessionResources } from './resources.js';
+import { historyKey, pageRequest } from './pages.js';
 import { Session } from './session.js';
-import { SessionIndex } from './store.js';
+import { databaseRetries, retryIndex, SessionIndex } from './store.js';
 import { systemPromptCapabilities, validateSystemPrompt } from './system-prompt.js';
 
 // Check the whole setup before a session is created or claimed. Each resume
@@ -28,17 +30,19 @@ export function createV2() {
   const app = new AgentApp();
   const account = createAuth(app);
   const sessions = new Map();
+  const resources = new SessionResources();
   // New sessions whose system prompt Harness is still checking. Nobody knows them yet.
   const starting = new Set();
   let manifest, storage, client, disposed = false;
   let providerProbe = false;
-  const index = () => storage ??= new SessionIndex(manifest);
+  const index = () => storage ??= new SessionIndex(manifest, { nonBlocking: true });
   const active = id => {
     const session = sessions.get(id);
     if (!session || session.closing) throw RequestError.sessionNotFound(id);
     return session;
   };
-  const connected = () => {
+  const connected = signal => {
+    if (signal?.aborted) throw RequestError.requestCancelled();
     if (disposed) throw new RequestError(-32603, 'The connection is closing.');
   };
   function parentOf(id) {
@@ -89,16 +93,18 @@ export function createV2() {
     // Discovery stays synchronous unless this client can offer sign-in.
     const admission = account.beforeSession({ cwd, signal });
     if (admission) await admission;
-    connected();
+    connected(signal);
     const sessionId = randomUUID();
-    const session = new Session({ manifest, client, index, sessionId, cwd, setup });
+    const bindings = new Map();
+    setup.servers = bindServers(setup.servers, bindings);
+    const session = new Session({ manifest, client, index, resources, sessionId, cwd, setup, bindings });
     if (setup.systemPrompt) {
       // Only Harness can tell whether it would use this prompt, so ask it before
       // the session exists. Discovery without one starts nothing.
       starting.add(session);
       try {
-        await session.open();
-        connected();
+        await session.open(signal);
+        connected(signal);
       } catch (error) {
         await session.close();
         throw error;
@@ -120,45 +126,58 @@ export function createV2() {
     return { sessionId, ...session.options(), availableCommands: [] };
   });
 
-  handle('session/list', ({ params }) => {
+  handle('session/list', ({ params, signal }) => {
     if (params.cwd != null && !fullyQualified(params.cwd)) throw RequestError.invalidParams();
     let cwd = params.cwd;
     if (cwd) {
       // Listing sessions for a since-removed directory is still useful.
       try { cwd = directory(cwd); } catch { /* Keep the supplied absolute path. */ }
     }
-    return index().list(cwd, params.cursor, sessions.values());
+    return retryIndex(() => {
+      connected();
+      const result = index().list(cwd, params.cursor, sessions.values());
+      const key = 'deepseek-harness-acp/stats';
+      if (params._meta?.[key] === true) {
+        const all = [...sessions.values()];
+        result._meta = { [key]: { ...resources.stats(), sessions: all.length,
+          workers: all.filter(s => s.workerActive).length, queuedPrompts: all.reduce((n, s) => n + s.queued, 0),
+          databaseRetries: databaseRetries() } };
+      }
+      return result;
+    }, signal);
   });
 
   handle('session/resume', async ({ params, signal }) => {
     const { sessionId, replayFrom } = params;
+    const options = params._meta?.[historyKey];
+    const page = options == null ? undefined : pageRequest(sessionId, options);
+    if (page && !replayFrom) throw RequestError.invalidParams(undefined, 'Paged history requires replayFrom.');
     if (replayFrom && replayFrom.type !== 'start') throw RequestError.invalidParams(undefined, 'Unsupported replay cursor.');
     const { cwd, setup } = workspace(params);
     const admission = account.beforeSession({ cwd, signal });
     if (admission) await admission;
-    // A closing session can still save itself. Let it finish first.
-    while (sessions.get(sessionId)?.closing) await close(sessionId);
-    connected();
-    const existing = sessions.get(sessionId);
-    if (existing) {
-      if (existing.cwd !== cwd) throw RequestError.invalidParams(undefined, 'Session workspace differs.');
-      return existing.resume(setup, !!replayFrom);
+    // Repeat the live check after every wait. Claim and registration must
+    // remain synchronous, even if another request arrives during a retry.
+    function attach() {
+      connected(signal);
+      const existing = sessions.get(sessionId);
+      if (existing?.closing) return close(sessionId).then(() => retryIndex(attach, signal));
+      if (existing) {
+        if (existing.cwd !== cwd) throw RequestError.invalidParams(undefined, 'Session workspace differs.');
+        return existing.resume(setup, !!replayFrom, signal, page);
+      }
+      const record = index().claim(sessionId, cwd);
+      const session = new Session({ manifest, client, index, resources, ...record, recorded: true });
+      sessions.set(sessionId, session);
+      return session.resume(setup, !!replayFrom, signal, page).catch(async error => {
+        if (sessions.get(sessionId) === session) await close(sessionId).catch(() => {});
+        throw error;
+      });
     }
-    // Claim, create and register without a pause, so that every later request
-    // finds this session.
-    const record = index().claim(sessionId, cwd);
-    const session = new Session({ manifest, client, index, ...record, recorded: true });
-    sessions.set(sessionId, session);
-    try {
-      return await session.resume(setup, !!replayFrom);
-    } catch (error) {
-      // Nobody else may find the session locked by a resume that failed.
-      await close(sessionId).catch(() => {});
-      throw error;
-    }
+    return retryIndex(attach, signal);
   });
 
-  handle('session/set_config_option', ({ params }) => active(params.sessionId).configure(params));
+  handle('session/set_config_option', ({ params, signal }) => active(params.sessionId).configure(params, signal));
   handle('session/prompt', ({ params, signal }) => active(params.sessionId).prompt(params, signal));
   app.onNotification('session/cancel', ({ params: { sessionId } }) => {
     const session = sessions.get(sessionId);
@@ -170,7 +189,10 @@ export function createV2() {
 
   async function close(id, preserveEmpty = false) {
     const session = sessions.get(id);
-    if (!session) return {};
+    if (!session) {
+      await retryIndex(() => storage?.retryRelease(id));
+      return {};
+    }
     try {
       await session.close(preserveEmpty);
     } finally {

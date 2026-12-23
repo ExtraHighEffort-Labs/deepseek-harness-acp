@@ -161,6 +161,7 @@ Errors return fixed messages with no file paths, raw diagnostics, or recording d
 
 ## Privacy & Safety
 
+- On Windows each audio helper gets a temporary directory of its own. The adapter waits for the process to exit and removes that directory even after cancellation.
 - Audio is transcribed strictly locally; raw audio bytes are echoed to the ACP client in the live user message, never sent to DeepSeek, and never stored in the adapter's SQLite index.
 - Helper processes receive only `SystemRoot`, `TEMP`/`TMP` (if set), `GGML_DISABLE_VULKAN`, and on Windows the account profile folder — never API keys.
 - `ffmpeg` is resolved strictly from absolute `PATH` entries outside the session workspace (unless the workspace is the entire user home directory), preventing untrusted repositories from hijacking `ffmpeg`.

@@ -161,6 +161,9 @@ export async function apply(ctx) {
         : text;
       yield { type: 'text-delta', index: 0, text: 'Answer ' };
       yield { type: 'text-delta', index: 0, text: answer };
+      if (text === 'meter') {
+        yield { type: 'usage', usage: { inputTokens: 112, outputTokens: 16, totalTokens: 128 } };
+      }
       yield { type: 'finish', reason: { kind: text === 'limit' ? 'max-tokens' : 'stop' } };
     }
   }

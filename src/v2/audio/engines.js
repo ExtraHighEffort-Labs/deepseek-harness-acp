@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { homedir, userInfo } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RequestError } from '@agentclientprotocol/sdk/experimental/v2';
@@ -106,12 +107,25 @@ async function dictate(shell, pcm, { signal }) {
 }
 
 // Settles only after the child has exited, so cancelling never leaves one behind.
-export function run(file, args, { input, signal, limit = 64 * 1024 }) {
+export async function run(file, args, options) {
+  options.signal.throwIfAborted();
+  // Windows PowerShell can leave policy probes behind when killed at startup.
+  // Give each helper an owned directory and clean only that directory on exit.
+  if (process.platform !== 'win32') return execute(file, args, options);
+  const parent = tmpdir();
+  if (!isAbsolute(parent)) throw new Error('Invalid temporary directory');
+  const folder = await mkdtemp(join(parent, 'acp-audio-'));
+  try { return await execute(file, args, options, folder); }
+  finally { await rm(folder, { recursive: true, force: true, maxRetries: 4, retryDelay: 40 }); }
+}
+
+function execute(file, args, { input, signal, limit = 64 * 1024 }, folder) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     // Programs need these to start. API keys and the rest of the environment stay here.
     const env = {};
     for (const name of ['SystemRoot', 'TEMP', 'TMP']) if (process.env[name]) env[name] = process.env[name];
+    if (folder) env.TEMP = env.TMP = folder;
     // Windows keeps an account's speech settings in its registry, and the files they
     // name in its profile folder. Given another folder, Windows would create new
     // files there and point the settings at them.

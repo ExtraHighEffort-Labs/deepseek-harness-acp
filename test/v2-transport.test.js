@@ -130,6 +130,39 @@ test('a turn billed to the account makes the home account-only, also for a resum
     assertQuiet(box, first, second);
   });
 
+test('an already-running v1 or v2 key worker observes account-only changes from another connection',
+  { timeout }, async t => {
+    const box = await transport(t);
+    await box.signOut();
+    const client = await box.connect();
+    const session = await client.open();
+    assert.equal((await session.turn('before')).text, 'Answer before');
+    const v1 = await box.connectV1();
+    v1.send({ id: 1, method: 'session/new', params: { cwd: box.cwd, mcpServers: [] } });
+    const { sessionId } = (await v1.next()).result;
+    const ask = async (id, message) => {
+      v1.send({ id, method: 'session/prompt', params: { sessionId, prompt: [text(message)] } });
+      for (;;) {
+        const reply = await v1.next();
+        if (reply.id === id) return reply;
+        assert.equal(reply.params?.update?.sessionUpdate, 'agent_message_chunk');
+      }
+    };
+    assert.equal((await ask(2, 'before')).result.stopReason, 'end_turn');
+
+    await box.signIn();
+    const other = await box.connect();
+    assert.equal((await (await other.open()).turn('establish account')).text, accountAnswer);
+    await box.signOut();
+    await refused(client, session, [text('blocked-key-v2')], -32000);
+    assert.equal((await ask(3, 'blocked-key-v1')).error.code, -32000);
+    await box.signIn();
+    assert.equal((await session.turn('recover')).text, accountAnswer);
+    await Promise.all([v1.shutdown(), other.shutdown(), client.shutdown()]);
+    assert.deepEqual(await kept(box.dir, ['blocked-key-v1', 'blocked-key-v2']), []);
+    assertQuiet(box, client, other);
+  });
+
 test('the v1 fallback protects the API key in the same way', { timeout }, async t => {
   const box = await transport(t);
   await box.signIn();

@@ -6,6 +6,29 @@ import { RequestError } from '@agentclientprotocol/sdk';
 export const harnessHome = (manifest, env) =>
   createRequire(manifest)('@deepseek-ai/dsh-home-paths').resolveDshHome(undefined, env);
 
+// Native credentials are cached inside each worker. Another app can replace
+// the file without using ACP sign-in or writing the account-only marker.
+// Check file identity before launch and at dispatch, including on ACP v1.
+export function credentialGuard(manifest, env = process.env) {
+  const path = join(harnessHome(manifest, env), '.credentials.yaml');
+  function revision() {
+    try {
+      const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+      return [dev, ino, size, mtimeNs, ctimeNs].join('/');
+    } catch (error) {
+      if (error.code === 'ENOENT') return 'absent';
+      throw RequestError.authRequired(undefined, 'Could not check the current Harness sign-in. Reconnect and try again.');
+    }
+  }
+  const initial = revision();
+  return () => {
+    if (revision() !== initial) {
+      throw RequestError.authRequired(undefined,
+        'Harness credentials changed. Reconnect the session to use the current billing route. The prompt was not sent.');
+    }
+  };
+}
+
 // A worker uses the signed-in account and otherwise Harness's API key. Left
 // alone, signing out would move the next session to the key without a word.
 // This note prevents that. It sits on disk because clients sign out from a

@@ -7,9 +7,14 @@ Start with `deepseek-harness-acp --doctor` in a terminal. It checks the installa
 | Symptom | First check |
 | --- | --- |
 | T3 Code can’t start the provider | Run `deepseek-harness-acp --print-config` and compare both paths with the [provider fields](../README.md#3-connect-t3-code). Put the script path in one argument row. |
+| The first prompt takes a long time to start | ACP v2 reports a running turn immediately. After 15 seconds of startup, v1 sends a notice if supported or a session information update otherwise. You can cancel while Harness loads. If the worker reaches its 30-second startup limit, run `deepseek-harness-acp --doctor` before retrying. |
 | Harness is missing or has the wrong version | Check the [supported versions](setup.md#compatibility). A stale `DSH_ACP_ROOT` overrides automatic discovery. |
 | Sign-in fails after a restart | Run the sign-in command printed by `--print-config`, then open a new thread. Review the [billing safeguard](guide.md#account--billing-safeguards) before changing API settings. |
 | Audio is unavailable | Check `ffmpeg` and the [local transcription engine](audio.md). Text prompts still work. |
+| The adapter could not release a session lock | The worker has stopped. The adapter retries the release automatically. Retry closing the session once the index is writable. Leave its SQLite files in place. |
+| Settings changed but could not be saved | A busy index can delay saving. Retry the same setting. The adapter also retries before the next prompt and on close. If closing fails, verify the settings when reopening. |
+| Harness credentials changed | The adapter stopped the old worker before sending the prompt. Reconnect and confirm the current account before trying again. |
+| An earlier prompt could not be confirmed | Review the session history and any tool effects before sending it again. See [retrying a prompt](guide.md#session-titles--deletion). |
 
 ## Contents
 
@@ -50,7 +55,7 @@ Logged events include:
 
 - Adapter start and stop, Node runtime, platform and architecture.
 - Worker spawn and exit (session id, `workerPid`, code, signal, whether the close was expected). `pid` is always the process that wrote the entry.
-- Worker startup failures with their real reason, such as a timeout, missing live plugin/model route, unexpected runtime, or billing route refusal.
+- Worker startup time in milliseconds (`worker/ready`, `startupMs`) and failures such as a timeout, missing live plugin/model route, unexpected runtime, or billing route refusal.
 - Worker stderr lines (redacted, capped at 2,000 characters per line and about 200 lines per worker) and control timeouts or failures with the worker's error summary.
 - Session failures where the client only receives a generic message: open, setup, configuration, turn failures, session index storage failures and title sync warnings.
 
@@ -93,10 +98,12 @@ Checks:
 5. **sign-in** — whether a DeepSeek account or an allowed saved API key is available. It only reads status; it does not open a session or call a model.
 6. **worker** — boots a private worker and waits for its ready message with the provider name. It does not initialize a session or send a prompt.
 7. **audio** — whether `ffmpeg` and a local transcription engine are available. Audio is optional and only reports `OK` or `WARN`.
-8. **index** — if the local SQLite session index exists, counts its sessions read-only. It never creates the file.
+8. **index** — opens an existing SQLite session index read-only, checks its integrity and counts damaged settings, folder lists and attachment layouts. See [backup and repair](sessions.md#back-up-and-repair-the-index).
 9. **logging** — whether `DSH_ACP_LOG` is set to a usable absolute path whose parent folder exists and is writable.
 
 The report includes statuses, paths, versions and diagnostic messages. Running the check leaves your sign-in, history and billing marker unchanged.
+
+For automation use `deepseek-harness-acp --doctor --json`. It prints one object with `ok` and `checks` and uses the same exit codes. When the index is readable, the index check includes `data.sessions`, `data.issues` and counts by field in `data.invalid`. Keep this output private too.
 
 ## A Session Does Not Open Because of a .env File
 
@@ -108,7 +115,7 @@ Remove that line and start a new session. If Harness needs the setting, add it t
 
 ## Filing an Issue
 
-Use the [bug report form](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/issues/new?template=bug_report.yml). Issues are public.
+Use the [bug report form](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/issues/new?template=bug_report.yml). Issues are public. Keep conversation archives, index backups and credentials private.
 
 1. Include your adapter, Harness, Node.js, OS and ACP client versions. Copy only the version numbers from `--version` and `--print-config`.
 2. Describe the smallest example that reproduces the problem. Use a disposable folder and fictional data.

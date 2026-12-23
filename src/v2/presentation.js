@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { createTwoFilesPatch } from 'diff';
+import { boundedOutput } from './terminal-output.js';
 
 function pathLabel(path) {
   // ACP uses native absolute paths, including in git_patch sections. Quote
@@ -74,7 +75,7 @@ export function presentation(name, value) {
   }
   if (!['pwsh', 'bash'].includes(name)) return;
   if (value.kind === 'background' || value.kind === 'promoted') {
-    return { terminal: { cwd: value.cwd, detached: true, exitStatus: {} }, output: value.output ?? '' };
+    return { terminal: { cwd: value.cwd, detached: true, exitStatus: {} }, output: boundedOutput(value.output ?? '') };
   }
   if (value.kind === 'foreground') {
     const exitStatus = {};
@@ -83,7 +84,7 @@ export function presentation(name, value) {
     const output = [value.stdout, value.stderr].map(s => (s?.text ?? '') +
       (s?.truncated ? '\n[Output truncated]\n' : '')).join('');
     return {
-      terminal: { cwd: value.cwd, exitStatus }, output: output.slice(0, 65536),
+      terminal: { cwd: value.cwd, exitStatus }, output: boundedOutput(output),
       failed: value.timedOut || value.aborted || value.exitCode !== 0,
     };
   }

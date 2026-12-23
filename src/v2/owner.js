@@ -48,8 +48,8 @@ export class Owners {
   #slot;
   #lock; // Keep it referenced: garbage collection would close it and free the slot.
 
-  constructor(db, folder) {
-    db.exec(schema);
+  constructor(db, folder, { initialize = true } = {}) {
+    if (initialize) db.exec(schema);
     this.#db = db;
     this.#folder = folder;
   }

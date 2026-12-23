@@ -12,6 +12,7 @@ import { redact } from './log.js';
 import { ffmpeg, engine } from './v2/audio/engines.js';
 import { Billing, harnessHome } from './v2/auth/billing.js';
 import { startHost } from './v2/auth/host.js';
+import { inspectIndex } from './v2/index-health.js';
 
 const WORKER_READY_TIMEOUT = 30_000;
 const WORKER_STOP_GRACE = 6_000;
@@ -76,12 +77,17 @@ function workerProvider(manifest, env) {
   });
 }
 
-export async function runDoctor({ out = process.stdout, env = process.env } = {}) {
+export async function runDoctor({ out = process.stdout, env = process.env, json = false } = {}) {
   let failed = false;
+  const checks = [];
   let manifest, home;
   const write = line => out.write(line + '\n');
-  const report = (status, check, detail, fix) => {
+  const report = (status, check, detail, fix, data) => {
     if (status === 'FAIL') failed = true;
+    if (json) {
+      checks.push({ check, status, detail: oneLine(detail), ...(fix && { fix: oneLine(fix) }), ...(data && { data }) });
+      return;
+    }
     const tail = status === 'FAIL' && fix ? ` — ${oneLine(fix)}` : '';
     write(`${status.padEnd(6)}${check}  ${oneLine(detail)}${tail}`);
   };
@@ -99,7 +105,7 @@ export async function runDoctor({ out = process.stdout, env = process.env } = {}
   } catch (error) {
     report('FAIL', 'harness', error?.message ?? String(error),
       `install @deepseek-ai/dsh@${DSH_VERSION} globally or set DSH_ACP_ROOT`);
-    if (Array.isArray(error?.candidates)) {
+    if (!json && Array.isArray(error?.candidates)) {
       for (const entry of error.candidates) {
         const item = entry ?? {};
         const version = item.version ? ` version ${oneLine(item.version)}` : '';
@@ -215,8 +221,10 @@ export async function runDoctor({ out = process.stdout, env = process.env } = {}
       let db;
       try {
         db = new DatabaseSync(indexPath, { readOnly: true });
-        const row = db.prepare('SELECT COUNT(*) AS total FROM sessions').get();
-        report('OK', 'index', `${Number(row?.total ?? 0)} session(s) in ${indexPath}`);
+        const info = inspectIndex(db);
+        if (info.issues) report('FAIL', 'index', `${info.issues} invalid fields in ${info.sessions} sessions`,
+          'close other clients and use --repair-index with a new backup path', info);
+        else report('OK', 'index', `${info.sessions} session(s) in ${indexPath}`, undefined, info);
       } catch (error) {
         report('FAIL', 'index', error?.message ?? String(error),
           'check the session index file and back it up before changing it');
@@ -251,5 +259,6 @@ export async function runDoctor({ out = process.stdout, env = process.env } = {}
     }
   }
 
+  if (json) write(JSON.stringify({ ok: !failed, checks }));
   return failed ? 1 : 0;
 }

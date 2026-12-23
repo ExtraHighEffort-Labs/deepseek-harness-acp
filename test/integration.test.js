@@ -8,10 +8,29 @@ import { root, start } from '../fixtures/client.js';
 
 const slow = new URL('../fixtures/slow-start.js', import.meta.url);
 
+function checkStartup(frame, sessionId) {
+  assert.equal(frame.method, 'session/update');
+  assert.equal(frame.params.sessionId, sessionId);
+  const { update } = frame.params;
+  assert.deepEqual(update, {
+    sessionUpdate: 'session_info_update', updatedAt: new Date(update.updatedAt).toISOString(),
+    _meta: { 'deepseek-harness-acp/worker': 'starting' },
+  });
+}
+
+// A cold worker can take more than 15 seconds on a busy machine. Accept
+// exactly one documented progress frame, before the first model event only.
+async function afterStartup(next, sessionId) {
+  const frame = await next();
+  if (frame.params?.update?.sessionUpdate !== 'session_info_update') return frame;
+  checkStartup(frame, sessionId);
+  return next();
+}
+
 test('runs on a tested Harness version and refuses an unsupported release', async t => {
   const actual = JSON.parse(await readFile(installation(), 'utf8'));
   assert.equal(actual.name, '@deepseek-ai/dsh');
-  // The manual canary tries a newer build on purpose. Every other test decides whether that one works.
+  // The daily canary tries a newer build on purpose. Every other test decides whether that one works.
   if (process.env.DSH_ACP_ALLOW_UNTESTED_DSH !== '1') {
     assert.ok([DSH_VERSION, DSH_MIN_VERSION].includes(actual.version), actual.version + ' is not a tested version');
   }
@@ -30,8 +49,8 @@ test('runs on a tested Harness version and refuses an unsupported release', asyn
 
 test('real SDK, live deltas, native read, permissions, cancellation and second turns', { timeout: 45_000 }, async t => {
   const { send, next, prompt, cancel, sessionId, cwd } = await start(t);
-  const update = async type => {
-    const frame = await next();
+  const update = async (type, first = false) => {
+    const frame = first ? await afterStartup(next, sessionId) : await next();
     assert.equal(frame.method, 'session/update', JSON.stringify(frame));
     assert.equal(frame.params.sessionId, sessionId);
     assert.equal(frame.params.update.sessionUpdate, type);
@@ -43,7 +62,7 @@ test('real SDK, live deltas, native read, permissions, cancellation and second t
   const ids = new Set();
   for (const [i, answer] of ['allow-once', 'reject-once', 'cancel'].entries()) {
     prompt(i + 2, 'read');
-    assert.equal((await update('agent_thought_chunk')).content.text, 'Checking ');
+    assert.equal((await update('agent_thought_chunk', i === 0)).content.text, 'Checking ');
     assert.equal((await update('agent_thought_chunk')).content.text, 'fixture.');
     assert.equal((await update('agent_message_chunk')).content.text, 'Opening file.\n');
     const tool = await update('tool_call');
@@ -103,7 +122,7 @@ test('real SDK, live deltas, native read, permissions, cancellation and second t
 test('a prompt cancelled while Harness starts ends at once and keeps its session', { timeout: 35_000 }, async t => {
   const log = join(await mkdtemp(join(root, 'log-')), 'acp.log');
   t.after(() => rm(dirname(log), { recursive: true, force: true, maxRetries: 3 }));
-  const { next, prompt, cancel, home, dir } = await start(t, 1, [], undefined, true, { DSH_ACP_LOG: log });
+  const { next, prompt, cancel, home, dir, sessionId } = await start(t, 1, [], undefined, true, { DSH_ACP_LOG: log });
   const until = join(dir, 'start-now');
   const patch = join(home, 'cordis.patch.yml');
   await writeFile(patch, JSON.stringify([...JSON.parse(await readFile(patch, 'utf8')),
@@ -113,6 +132,9 @@ test('a prompt cancelled while Harness starts ends at once and keeps its session
   // Harness can't have started yet.
   assert.deepEqual(await next(), { jsonrpc: '2.0', id: 2, result: { stopReason: 'cancelled' } });
   prompt(3, 'later');
+  // Keep the worker blocked until v1 reports progress. A client without
+  // session.notices must not receive a notice or fabricated assistant text.
+  checkStartup(await next(), sessionId);
   await writeFile(until, '');
   assert.equal((await next()).params?.update.content.text, 'Answer ');
   assert.equal((await next()).params.update.content.text, 'later');
@@ -121,17 +143,20 @@ test('a prompt cancelled while Harness starts ends at once and keeps its session
   const entries = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const spawned = entries.filter(({ event }) => event === 'worker/spawn');
   assert.equal(spawned.length, 1);
+  const ready = entries.filter(({ event }) => event === 'worker/ready');
+  assert.equal(ready.length, 1);
+  assert.ok(ready[0].startupMs > 0);
   assert.equal(spawned[0].pid, entries.find(({ event }) => event === 'adapter/start').pid);
   assert.ok(Number.isInteger(spawned[0].workerPid));
   assert.notEqual(spawned[0].workerPid, spawned[0].pid);
 });
 
 test('Harness asks before granting a file write and never reuses a one-time grant', { timeout: 35_000 }, async t => {
-  const { send, next, prompt, cwd } = await start(t);
+  const { send, next, prompt, cwd, sessionId } = await start(t);
   for (const [i, optionId] of ['reject-once', 'allow-once', 'reject-once'].entries()) {
     const file = join(cwd, 'write-' + i + '.txt');
     prompt(i + 2, 'write-' + i);
-    const tool = (await next()).params.update;
+    const tool = (i === 0 ? await afterStartup(next, sessionId) : await next()).params.update;
     assert.equal(tool.kind, 'edit');
     assert.equal(tool.status, 'pending');
     assert.equal((await next()).params.update.status, 'in_progress');
@@ -167,7 +192,8 @@ test('cancels during startup, keeps context between prompts and suppresses raw m
   ] } });
   for (const id of [3, 4]) {
     if (id === 4) prompt(id, 'previous');
-    assert.equal((await next()).params.update.content.text, 'Answer ');
+    const first = id === 3 ? await afterStartup(next, sessionId) : await next();
+    assert.equal(first.params.update.content.text, 'Answer ');
     assert.equal((await next()).params.update.content.text, 'Reference note <' + uri + '>');
     assert.deepEqual(await next(), { jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
   }

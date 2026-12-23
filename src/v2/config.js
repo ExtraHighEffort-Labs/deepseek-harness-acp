@@ -74,15 +74,37 @@ function pairs(entries = [], http = false) {
 // Harness puts a server's name in the name of each of its tools, so it takes only this form.
 const nativeName = /^[\w-]{1,32}$/;
 
-// Other names get a similar one. A hash keeps two of them apart. The result doesn't
-// depend on the order, because the session's history names these tools.
+const digest = name => createHash('sha256').update(name).digest('hex');
+
+// Choose a readable default independently of the order in a new server list.
 function nativeNames(names) {
   const similar = names.map(name => nativeName.test(name) ? name : name.replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, ''));
+  const counts = new Map();
+  for (const name of similar) counts.set(name, (counts.get(name) ?? 0) + 1);
   return names.map((name, i) => {
-    const taken = similar.filter(other => other === similar[i]).length > 1;
-    if (nativeName.test(name) || (nativeName.test(similar[i]) && !taken)) return similar[i];
-    const hash = createHash('sha256').update(name).digest('hex').slice(0, 8);
-    return (similar[i].slice(0, 23) || 'server') + '-' + hash;
+    const original = digest(name);
+    const short = nativeName.test(similar[i]) ? similar[i] : undefined;
+    const fallback = (similar[i].slice(0, 23) || 'server') + '-' + original.slice(0, 8);
+    const preferred = nativeName.test(name) || (short && counts.get(short) === 1) ? short : fallback;
+    return { name: preferred, original, short, fallback };
+  });
+}
+
+// An alias in an old tool call must never move to a different client name,
+// even if the first server is absent for several resumes. Only hashes persist.
+export function bindServers(servers, bindings) {
+  const taken = new Set(bindings.values());
+  return servers.map(server => {
+    const { original, short, fallback, entry } = server;
+    const prior = bindings.get(original);
+    const name = prior
+      ? [short, fallback].find(candidate => candidate && digest(candidate) === prior)
+      : [server.name, fallback].find(candidate => candidate && !taken.has(digest(candidate)));
+    if (!name) throw RequestError.invalidParams(undefined, 'Conflicting MCP server names. Choose distinct names.');
+    const alias = digest(name);
+    bindings.set(original, alias);
+    taken.add(alias);
+    return { name, entry };
   });
 }
 
@@ -95,19 +117,18 @@ export function mcpEntries(servers = [], cwd) {
     const { type } = server;
     if (!server.name.trim() || seen.has(server.name) || /[\0\r\n]/.test(server.name)) invalid();
     seen.add(server.name);
-    const name = names[i];
     if (type === 'stdio') {
       const { command, args = [], env } = server;
       if (!fullyQualified(command) || [command, ...args].some(s => s.includes('\0')) ||
           [command, cwd, ...args].some(hasTemplate)) invalid();
-      return { name, entry: { transport: 'stdio', command, args, env: pairs(env), cwd } };
+      return { ...names[i], entry: { transport: 'stdio', command, args, env: pairs(env), cwd } };
     }
     if (type === 'http') {
       const url = URL.parse(server.url);
       // Check what Harness gets: the parser drops tabs and line breaks from the client's text.
       if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
           hasTemplate(url.href)) invalid();
-      return { name, entry: { transport: 'streamable-http', url: url.href, headers: pairs(server.headers, true) } };
+      return { ...names[i], entry: { transport: 'streamable-http', url: url.href, headers: pairs(server.headers, true) } };
     }
     invalid();
   });

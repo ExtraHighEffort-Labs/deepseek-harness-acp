@@ -18,6 +18,7 @@ export const HARNESS_CONTRACT = [
   'dsh-app-boot',
   'dsh-sdk-protocol',
   'dsh-session-store',
+  'dsh-session',
   'dsh-sandbox-policy',
   'dsh-home-paths',
   'dsh-session-title',

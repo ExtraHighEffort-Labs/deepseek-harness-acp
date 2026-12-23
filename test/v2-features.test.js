@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rename as renameFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { features } from '../fixtures/features-client.js';
@@ -83,6 +83,74 @@ test('an inline PNG, embedded text and a link reach Flash in order and replay un
     assert.deepEqual((await restored.turn([image])).user.content, [image]);
     assert.deepEqual(answer(await restored.turn('probe-previous')), [nativeImage]);
   });
+
+test('usage follows native measurements through live turns, reattachment and replay without an invented cost',
+  { timeout }, async t => {
+    const { connect } = features(t);
+    const first = await connect();
+    const session = await first.open();
+    const meters = rows => rows.filter(u => u.sessionUpdate === 'usage_update');
+    assert.deepEqual(meters((await session.turn('ordinary')).updates), []);
+    const sent = await session.turn('meter');
+    const live = meters(sent.updates);
+    assert.equal(live.length, 1);
+    assert.equal(live[0].size, 1_048_576);
+    assert.ok(Number.isSafeInteger(live[0].used) && live[0].used > 0);
+    assert.equal(Object.hasOwn(live[0], 'cost'), false);
+    assert.deepEqual(meters(await session.resume()), live);
+    await first.shutdown();
+    const second = await connect(first);
+    const restored = second.session(session.sessionId);
+    assert.deepEqual(meters(await restored.resume()), live);
+    assert.deepEqual(meters(await restored.resume({ replayFrom })), live);
+    await second.shutdown();
+    const third = await connect(first);
+    assert.deepEqual(meters(await third.session(session.sessionId).resume({ replayFrom })), live);
+  });
+
+test('an unmetered turn keeps the last reported context reading across restarts', { timeout }, async t => {
+  const { connect } = features(t);
+  const meters = rows => rows.filter(u => u.sessionUpdate === 'usage_update');
+  let client = await connect();
+  let session = await client.open();
+  for (const [text, stopReason] of [['ordinary', 'end_turn'], ['limit', 'max_tokens'], ['auth-error', 'error']]) {
+    const last = meters((await session.turn('meter')).updates);
+    assert.equal(last.length, 1);
+    assert.deepEqual(meters((await session.turn(text, { stopReason })).updates), []);
+    assert.deepEqual(meters(await session.resume()), last);
+    await client.shutdown();
+    client = await connect(client);
+    session = client.session(session.sessionId);
+    // Exercise both a deferred history read and an immediate full replay.
+    if (text !== 'limit') assert.deepEqual(meters(await session.resume()), last);
+    assert.deepEqual(meters(await session.resume({ replayFrom })), last);
+  }
+});
+
+test('a late replay keeps the exact old inputs and the new turns once each', { timeout }, async t => {
+  const { connect } = features(t);
+  const first = await connect();
+  const session = await first.open();
+  const old = await session.turn(mixed, { key: 'image-link' });
+  await first.shutdown();
+  // The picture is offline during reattachment. Only an explicit later
+  // replay may read it. Eager hydration would cache an unavailable placeholder.
+  const file = join(first.home, 'attachments', 'v1', 'objects', nativeImage.sha256.slice(0, 2), nativeImage.sha256);
+  await renameFile(file, file + '.away');
+  const second = await connect(first);
+  const reopened = second.session(session.sessionId);
+  assert.deepEqual(userMessages(await reopened.resume()), []);
+  await renameFile(file + '.away', file);
+  const fresh = await reopened.turn('later');
+  for (let i = 0; i < 2; ++i) {
+    const replay = await reopened.resume({ replayFrom });
+    assert.deepEqual(userMessages(replay), [old.user, fresh.user]);
+    assert.equal(replay.filter(m => m.sessionUpdate === 'replay_complete').length, 1);
+    assert.equal(replay.filter(m => m.sessionUpdate === 'agent_message').length, 2);
+  }
+  const retry = await reopened.call('session/prompt', { prompt: mixed, idempotencyKey: 'image-link' });
+  assert.equal(retry.result.messageId, old.user.messageId);
+});
 
 // What the model must receive: these instructions at system level and no
 // instruction anywhere else. The tools it can call never change.

@@ -14,25 +14,39 @@ On Windows x64, `--print-config` prefers the adapter’s bundled Node.js runtime
 
 ## Verify the download
 
-To check the archive before installation, download [deepseek-harness-acp-0.0.102-repack.2.tgz](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.102/deepseek-harness-acp-0.0.102-repack.2.tgz) from the [v0.0.102 release](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.102). Run the command for your platform in the download folder.
+Choose the **0.0.103** beta from [ExtraHighEffort Labs releases](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases) when available, or use the archive and checksum supplied with the candidate. Download both `deepseek-harness-acp-0.0.103.tgz` and `deepseek-harness-acp-0.0.103.tgz.sha256` to the same folder. Check the digest against the release notes before installing.
 
-| Platform | Command |
+| Platform | Run in the download folder |
 | --- | --- |
-| macOS | `shasum -a 256 deepseek-harness-acp-0.0.102-repack.2.tgz` |
-| Linux | `sha256sum deepseek-harness-acp-0.0.102-repack.2.tgz` |
-| PowerShell | `Get-FileHash -Algorithm SHA256 .\deepseek-harness-acp-0.0.102-repack.2.tgz` |
+| macOS | `shasum -a 256 -c deepseek-harness-acp-0.0.103.tgz.sha256` |
+| Linux | `sha256sum -c deepseek-harness-acp-0.0.103.tgz.sha256` |
+| PowerShell | `(Get-FileHash -Algorithm SHA256 -LiteralPath .\deepseek-harness-acp-0.0.103.tgz).Hash -eq ((Get-Content -Raw .\deepseek-harness-acp-0.0.103.tgz.sha256) -split '\s+')[0]` |
 
-Compare the result with the SHA-256 digest of the release archive.
+Continue only if the command reports `OK` or `True` and the digest matches the release notes. A checksum mismatch means you should download the archive again.
 
-```text
-cad9fcc08f17155b85f655c677ee66f19cfb0cb25134bf9fce76b05d95536ddd
+## Test the 0.0.103 candidate
+
+To keep your current global installation, start in an empty directory containing the verified archive. With [Harness installed](#compatibility), run the following commands. Use `npm.cmd` on Windows if needed.
+
+```sh
+npm install --no-save ./deepseek-harness-acp-0.0.103.tgz
+node node_modules/deepseek-harness-acp/src/cli.js --version
+node node_modules/deepseek-harness-acp/src/cli.js --print-config
 ```
 
-Stop if the digest differs, ignoring capitalization. If it matches, install the file you checked and continue with [sign-in](../README.md#2-check-your-installation-and-sign-in).
+Check for `v0.0.103` and use the printed paths in a [separate T3 Code provider](../README.md#3-connect-t3-code). Keep the directory in place. Providers share your Harness home unless you set a separate `DSH_HOME`. A new home requires its own sign-in. Back up your original home before testing with existing sessions.
+
+For a global installation follow the [quick start](../README.md#quick-start).
+
+## Install 0.0.102
+
+The [previous release](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.102) remains available. Download [the 0.0.102 archive](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.102/deepseek-harness-acp-0.0.102-repack.2.tgz) and verify its SHA-256 digest against the release notes. Then run the following command from the download folder.
 
 ```sh
 npm install -g @deepseek-ai/dsh@0.3.0-rc.4 ./deepseek-harness-acp-0.0.102-repack.2.tgz
 ```
+
+Restart your ACP client after changing versions. A package downgrade leaves session data in place.
 
 ## Sign-in and billing
 
@@ -65,6 +79,16 @@ In T3 Code, edit the provider’s **Environment** section and start a new thread
 | `DSH_ACP_ACCOUNT_AUTH=1` | Your ACP v2 client supports URL prompts and you want browser sign-in and sign-out from the client. Unavailable over SSH. |
 | `DSH_ACP_ALLOW_API_KEY=1` | You explicitly accept charges to the saved API key after account use. Leave unset for the account-only safeguard. |
 | `DSH_ACP_ALLOW_UNTESTED_DSH=1` | You’re testing a Harness build outside the supported range. Internal package checks still apply. |
+| `DSH_ACP_IDLE_TIMEOUT_MS` | ACP v2 closes a worker after this many idle milliseconds. The default is `300000` (five minutes). Set `0` to disable the timer. |
+| `DSH_ACP_MAX_IDLE_WORKERS` | Maximum warm idle workers per v2 connection. The default is `2`. Set `0` to release every eligible worker immediately. |
+| `DSH_ACP_QUEUE_LIMIT` | Maximum waiting prompts per v2 session. The default is `32`. |
+| `DSH_ACP_QUEUE_BYTES` | Maximum combined bytes of waiting prompts per v2 connection. The default is `67108864` (64 MiB), measured as UTF-8 JSON for the prompt blocks. |
+| `DSH_ACP_MAX_STARTING_WORKERS` | Maximum simultaneous worker startups per adapter process. The default is `3`. Further starts wait in order and can be cancelled. |
+| `DSH_ACP_MEMORY_BYTES` | Shared v2 allowance for waiting prompts and cached idle transcripts, including inline attachments. The default is `134217728` (128 MiB). |
+
+Use whole decimal numbers up to 2,147,483,647. Only the two idle settings accept zero. Invalid values use the defaults.
+
+The adapter counts serialized payloads and evicts the least recently used eligible workers first. The allowance excludes active turns, workers with pending writes or background jobs, child process memory and runtime overhead. Process memory can exceed this setting. The next prompt or replay reopens the saved session.
 
 ## Updating the adapter
 

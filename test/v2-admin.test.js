@@ -175,6 +175,182 @@ test('pages neither skip nor repeat a session when others are deleted or renamed
   }
 });
 
+test('a page merges live overrides across a cursor without reading the rest of the index', async t => {
+  const { open, exec } = await sandbox(t);
+  const index = open();
+  const row = i => session('row-' + String(i).padStart(3, '0'), { updatedAt: new Date(1700000000000 + i).toISOString() });
+  for (let i = 0; i < 130; i++) index.save(row(i));
+  // An unreadable field beyond the page should not affect the first page.
+  exec("INSERT INTO details (session,directories) VALUES ('row-000','bad json')");
+  const first = index.list(cwd, null, []);
+  assert.deepEqual(ids(first.sessions), Array.from({ length: 50 }, (_, i) => row(129 - i).sessionId));
+  exec("DELETE FROM details WHERE session='row-000'");
+  const live = (i, rank) => ({ sessionId: row(i).sessionId, cwd,
+    info: () => ({ sessionId: row(i).sessionId, cwd, updatedAt: row(rank).updatedAt }) });
+  const active = [live(79, 200), live(0, 78), live(77, 1), live(180, 70)];
+  const second = index.list(cwd, first.nextCursor, active);
+  const third = index.list(cwd, second.nextCursor, active);
+  const merged = [...second.sessions, ...third.sessions];
+  assert.equal(second.sessions.length, 50);
+  assert.equal(third.nextCursor, undefined);
+  assert.equal(merged.length, 80);
+  assert.equal(new Set(ids(merged)).size, 80);
+  assert.deepEqual(ids(merged).slice(0, 3), ['row-078', 'row-000', 'row-076']);
+  assert.ok(!ids(merged).includes('row-079'));
+  assert.ok(ids(merged).includes('row-180'));
+});
+
+test('an uncertain key cannot dispatch twice or borrow an unrelated message ID', async t => {
+  const { open, rows } = await sandbox(t);
+  const index = open();
+  index.save(session('one', { bindings: new Map([['original', 'alias']]) }));
+  for (const key of ['before-receipt', 'queued', 'inserted']) index.reserve('one', key, [[0, 5]]);
+  index.queued('one', 'queued', 'never-appended');
+  index.queued('one', 'inserted', 'correct-id');
+  index.recover('one', [
+    { type: 'assistant/message', data: { id: 'never-appended' } },
+    { type: 'user/message', data: { id: 'unrelated' } },
+    { type: 'user/message', data: { id: 'correct-id' } },
+  ]);
+  assert.equal(index.lookup('one', 'inserted'), 'correct-id');
+  assert.deepEqual(index.links('one').get('correct-id'), [[0, 5]]);
+  for (const key of ['before-receipt', 'queued']) assert.throws(() => index.lookup('one', key), { code: -32600 });
+  assert.throws(() => index.reserve('one', 'queued', []));
+  index.withdraw('one', 'queued');
+  assert.equal(index.lookup('one', 'queued'), undefined);
+  index.release('one');
+  index.delete('one');
+  for (const table of ['reservations', 'mcp_names']) assert.deepEqual(rows('SELECT * FROM ' + table), []);
+});
+
+test('index contention rejects a new key before dispatch and never stalls another session or strands a close',
+  { timeout }, async t => {
+    const c = await v2(t);
+    await c.turn(2, 'baseline');
+    const db = new DatabaseSync(join(c.home, 'deepseek-harness-acp', 'index.sqlite'));
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const start = Date.now();
+      c.submit(3, 'one-time', 'one-time-key');
+      c.send({ id: 4, method: 'session/new', params: { cwd: c.cwd } });
+      const frames = await c.collect((_, all) => all.some(f => f.id === 3) && all.some(f => f.id === 4) &&
+        updates(all).some(u => u.state === 'idle'));
+      assert.equal(frames.find(f => f.id === 3).error.code, -32603);
+      assert.ok(frames.find(f => f.id === 4).result.sessionId);
+      assert.equal(updates(frames).some(u => u.sessionUpdate === 'user_message'), false);
+      assert.ok(Date.now() - start < 3000, 'No 5-second synchronous SQLite wait');
+      db.exec('ROLLBACK');
+      const once = await c.turn(5, 'one-time', { key: 'one-time-key' });
+      const probe = await c.turn(6, 'probe-requests');
+      assert.equal(JSON.parse(probe.text.slice(7)).requests, 3);
+      db.exec('BEGIN IMMEDIATE');
+      c.request(7, 'session/close');
+      const closed = (await c.untilResponse(7)).at(-1);
+      assert.equal(closed.error.code, -32603);
+      assert.match(closed.error.message, /retry closing/i);
+      db.exec('ROLLBACK');
+      const owner = db.prepare('SELECT owner FROM sessions WHERE id=?');
+      for (let i = 0; i < 80 && owner.get(c.sessionId).owner; i++) await delay(50);
+      assert.equal(owner.get(c.sessionId).owner, null, 'release should recover without another close');
+      const d = await v2(t, [], c);
+      await d.resume(8);
+      d.submit(9, 'one-time', 'one-time-key');
+      assert.equal((await d.next()).result.messageId, once.messageId);
+      await d.shutdown();
+    } finally { db.close(); }
+  });
+
+test('a brief write lock lets close and delete finish before another connection takes over', { timeout }, async t => {
+  const first = await v2(t);
+  const second = await v2(t, [], first);
+  // A saved title needs no worker. Only the index release can delay this close.
+  first.request(2, 'session/set_title', { title: 'Handoff' });
+  assert.equal((await first.untilResponse(2)).at(-1).result.title, 'Handoff');
+  const db = new DatabaseSync(join(first.home, 'deepseek-harness-acp', 'index.sqlite'));
+  async function contended(client, id, method) {
+    db.exec('BEGIN IMMEDIATE');
+    client.request(id, method);
+    await delay(35);
+    db.exec('ROLLBACK');
+    const reply = (await client.untilResponse(id)).at(-1);
+    assert.deepEqual(reply.result, {}, JSON.stringify(reply.error));
+  }
+  try {
+    await contended(first, 3, 'session/close');
+    await second.resume(4);
+    await contended(second, 5, 'session/close');
+    await first.resume(6);
+    // A delayed retry from the old close must not drop this newer claim.
+    await delay(100);
+    second.request(7, 'session/resume', { cwd: second.cwd });
+    assert.equal((await second.untilResponse(7)).at(-1).error?.code, -32600);
+    await contended(first, 8, 'session/delete');
+    second.request(9, 'session/resume', { cwd: second.cwd });
+    assert.equal((await second.untilResponse(9)).at(-1).error?.code, -32002);
+  } finally {
+    db.close();
+    await second.shutdown();
+  }
+});
+
+test('a locked index cannot acknowledge unsaved settings and retries them on close', { timeout }, async t => {
+  const c = await v2(t);
+  c.request(2, 'session/set_config_option', { type: 'boolean', configId: 'teamwork', value: true });
+  assert.ok((await c.untilResponse(2)).at(-1).result);
+  await c.turn(3, 'baseline');
+  const db = new DatabaseSync(join(c.home, 'deepseek-harness-acp', 'index.sqlite'));
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    for (const [id, configId, type, value] of [[4, 'teamwork', 'boolean', false],
+      [5, 'model', 'id', 'deepseek-v4-pro'], [6, 'model', 'id', 'deepseek-v4-pro']]) {
+      c.request(id, 'session/set_config_option', { type, configId, value });
+      const reply = (await c.untilResponse(id)).at(-1);
+      assert.equal(reply.error?.code, -32603);
+      assert.match(reply.error.message, /settings.*could not be saved/);
+    }
+    db.exec('ROLLBACK');
+    c.request(7, 'session/close');
+    assert.deepEqual((await c.untilResponse(7)).at(-1).result, {});
+  } finally { db.close(); }
+  await c.shutdown();
+  const d = await v2(t, [], c);
+  const { configOptions } = await d.resume(8);
+  const selected = id => configOptions.find(o => o.configId === id).currentValue;
+  assert.equal(selected('teamwork'), false);
+  assert.equal(selected('model'), 'deepseek-v4-pro');
+  assert.equal((await d.turn(9, 'config')).text, 'Answer deepseek-v4-pro/high');
+  assert.equal((await d.turn(10, 'probe-team-tools')).text, 'Answer []');
+  await d.shutdown();
+});
+
+test('failed submission writes recover the exact message and link layout on cold resume', { timeout }, async t => {
+  const c = await v2(t);
+  await c.turn(2, 'baseline');
+  const db = new DatabaseSync(join(c.home, 'deepseek-harness-acp', 'index.sqlite'));
+  const prompt = [{ type: 'text', text: 'one-time' }, link];
+  const key = 'never-stored-in-clear';
+  let once;
+  try {
+    db.exec("CREATE TRIGGER busy BEFORE INSERT ON submissions BEGIN SELECT RAISE(ABORT,'private-failure'); END;");
+    once = await c.turn(3, prompt, { key });
+    assert.ok(once.messages.some(u => u.sessionUpdate === 'notice' && u.severity === 'error'));
+    c.submit(4, prompt, key);
+    assert.equal((await c.next()).result.messageId, once.messageId);
+    await c.shutdown();
+    assert.equal(db.prepare('SELECT message FROM reservations').get().message, once.messageId);
+    db.exec('DROP TRIGGER busy');
+  } finally { db.close(); }
+  const d = await v2(t, [], c);
+  await d.resume(5);
+  d.submit(6, prompt, key);
+  assert.equal((await d.next()).result.messageId, once.messageId);
+  const history = await d.resume(61, { replayFrom: { type: 'start' } });
+  assert.deepEqual(history.updates.find(u => u.messageId === once.messageId).content, prompt);
+  assert.equal(JSON.parse((await d.turn(7, 'probe-requests')).text.slice(7)).requests, 1);
+  await d.shutdown();
+  assert.equal((await readFile(join(c.home, 'deepseek-harness-acp', 'index.sqlite'))).includes(key), false);
+});
+
 test('delete removes every record of one session, for good, and touches nothing else', async t => {
   const { home, open, rows } = await sandbox(t);
   const index = open();

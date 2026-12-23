@@ -1,15 +1,47 @@
 import { log } from '../log.js';
 import { describeTool, textContent, toolResult } from '../tools.js';
 import { restoreContent } from './content.js';
+import { applyLinks } from './history.js';
 import { DisplayTerminal } from './terminals.js';
 import { taskSummary } from './teamwork.js';
 import { cancelledCalls, cancelledResults, cancelReason, rejected } from './tool-cancel.js';
+
+// Measure each committed row once, even if it arrived in thousands of
+// chunks. Replacing or removing a row invalidates just that row's size.
+class ReplayRows extends Map {
+  #dirty = new Set();
+  #sizes = new Map();
+  #bytes = 0;
+
+  set(key, row) {
+    this.#dirty.add(key);
+    return super.set(key, row);
+  }
+
+  delete(key) {
+    this.#dirty.delete(key);
+    this.#bytes -= this.#sizes.get(key) ?? 0;
+    this.#sizes.delete(key);
+    return super.delete(key);
+  }
+
+  get bytes() {
+    for (const key of this.#dirty) {
+      const row = this.get(key);
+      const size = Buffer.byteLength(JSON.stringify(row instanceof DisplayTerminal ? row.snapshot() : row));
+      this.#bytes += size - (this.#sizes.get(key) ?? 0);
+      this.#sizes.set(key, size);
+    }
+    this.#dirty.clear();
+    return this.#bytes;
+  }
+}
 
 // Keep whole, immutable entities for a live reattach. A cold resume feeds the
 // same projection with committed Harness events only. No replay dispatches a
 // tool, reopens a permission prompt, or restores a historical running state.
 export class Transcript {
-  #rows = new Map();
+  #rows = new ReplayRows();
   #calls = new Map();
   #tasks = new Map();
   #team = false;
@@ -36,7 +68,8 @@ export class Transcript {
         if (event.type === 'user/message') {
           // The worker sends one block per native block, with stored pictures. The
           // saved layout turns links and embedded resources back into their blocks.
-          silent.user(event.data.id, restoreContent(event.data.content, links.get(event.data.id)));
+          const { id, content, fields } = event.data;
+          silent.user(id, applyLinks(restoreContent(content, links.get(id)), fields));
         } else silent.event(event, stopped.has(event.seq));
       } catch (error) {
         // One event that can't be shown must not make the whole session unavailable.
@@ -53,12 +86,29 @@ export class Transcript {
     return [...this.#rows.values()].map(row => row instanceof DisplayTerminal ? row.snapshot() : row);
   }
 
+  get bytes() { return this.#rows.bytes; }
+
+  dropHistory() {
+    this.#rows = new ReplayRows();
+    this.#tasks.clear();
+    this.#cancelled.clear();
+  }
+
   background() {
     return [...this.#jobs.values()].filter(term => term.background).map(term => term.reference);
   }
 
   backgroundSnapshot() {
-    return [...this.#jobs.values()].filter(term => term.background).map(term => term.snapshot());
+    const current = [...this.#jobs.values()].filter(term => term.background).map(term => term.snapshot());
+    if (this.#rows.has('usage')) current.push(this.#rows.get('usage'));
+    return current;
+  }
+
+  usage({ used, size }) {
+    const update = { sessionUpdate: 'usage_update', used, size };
+    this.#rows.delete('usage'); // Replay the latest reading beside the message it came from.
+    this.#rows.set('usage', update);
+    this.#emit(update);
   }
 
   liveJob(terminalId) {
@@ -69,10 +119,11 @@ export class Transcript {
     for (const jobId of this.#jobs.keys()) this.job({ jobId, exitStatus: {} });
   }
 
-  job({ jobId, data, exitStatus }) {
+  job({ jobId, data, exitStatus, replacement }) {
     const term = this.#jobs.get(jobId);
     if (!term) return;
     if (data) term.output(data);
+    if (replacement) term.replace(replacement);
     if (exitStatus) {
       this.#jobs.delete(jobId);
       term.complete(exitStatus);
@@ -193,6 +244,9 @@ export class Transcript {
   event({ type, data, surfaceOp, seq, saved }, cancelled = false) {
     if (surfaceOp && surfaceOp !== 'append') return;
     switch (type) {
+      case 'acp/usage':
+        this.usage(data);
+        break;
       case 'step/start':
       case 'assistant/attempt':
         this.#step = seq;

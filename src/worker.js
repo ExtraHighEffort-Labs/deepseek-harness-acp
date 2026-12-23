@@ -32,13 +32,17 @@ async function reportRefusedEnv(error) {
 }
 
 const manifest = process.argv[2];
-const v2 = process.argv[3] === 'v2' ? await import('./v2/worker.js') : undefined;
-const teamwork = !!v2 && process.argv.slice(4).includes('teamwork');
-const sandbox = teamwork && await fromHarness(manifest, 'dsh-sandbox-policy');
-const records = v2 && await fromHarness(manifest, 'dsh-session-store');
-const [boot, app, protocol] = await Promise.all(
-  ['dsh/profile-boot', 'dsh-app-boot', 'dsh-sdk-protocol'].map(name => fromHarness(manifest, name)),
-);
+const useV2 = process.argv[3] === 'v2';
+const teamwork = useV2 && process.argv.slice(4).includes('teamwork');
+// Start loading the SDK profile alongside the optional session modules.
+const [boot, app, protocol, v2, records, sandbox] = await Promise.all([
+  fromHarness(manifest, 'dsh/profile-boot'),
+  fromHarness(manifest, 'dsh-app-boot'),
+  fromHarness(manifest, 'dsh-sdk-protocol'),
+  useV2 ? import('./v2/worker.js') : undefined,
+  useV2 && fromHarness(manifest, 'dsh-session-store'),
+  teamwork && fromHarness(manifest, 'dsh-sandbox-policy'),
+]);
 let environment;
 try {
   environment = app.loadLayeredEnv('dsh');

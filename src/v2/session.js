@@ -2,9 +2,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { Harness } from '../harness.js';
 import { log } from '../log.js';
-import { configOptions, defaults, select } from './config.js';
+import { bindServers, configOptions, defaults, select } from './config.js';
 import { contentLayout, hasImages, materializeContent, prepareContent, refusedImage, requireVision } from './content.js';
 import { formsSupported } from './questions.js';
+import { SessionResources } from './resources.js';
+import { linkDetails } from './history.js';
+import { historyKey } from './pages.js';
+import { retryIndex } from './store.js';
 import { Transcript } from './transcript.js';
 import { Teammates } from './teammates.js';
 import { V2Turn } from './turn.js';
@@ -17,11 +21,13 @@ const noSetup = Object.freeze({ servers: [], additionalDirectories: [], systemPr
 export class Session {
   #manifest;
   #index;
+  #resources;
   // The client's complete setup: MCP servers, extra roots and system prompt.
   // Only this process and Harness's own log hold it, never the index or a reply.
   #setup;
   #harness;
   #opening;
+  #history;
   #permissions;
   #settingsChanged = false;
   #t3 = false;
@@ -38,18 +44,25 @@ export class Session {
   #running;
   #closing;
   #recorded;
+  #dirtySettings = false;
+  #dirtyIndex = false;
+  #retryTimer;
+  #retryDelay = 250;
   // Setup, setting and title changes run one at a time and in order. A prompt
   // waits for every change that came before it was sent to Harness.
   #changes = Promise.resolve();
   #changing = 0;
 
-  constructor({ manifest, client, index, sessionId, cwd, setup, config = defaults, started = false,
+  constructor({ manifest, client, index, resources = new SessionResources(), sessionId, cwd, setup,
+    config = defaults, started = false,
     updatedAt = new Date().toISOString(), recorded = false, title = null, titledAt = null,
-    additionalDirectories = setup?.additionalDirectories ?? [] }) {
+    additionalDirectories = setup?.additionalDirectories ?? [], bindings = new Map() }) {
     this.#manifest = manifest;
     this.client = client;
     this.#index = index;
+    this.#resources = resources;
     this.#setup = setup ?? { ...noSetup, additionalDirectories };
+    this.bindings = bindings;
     this.sessionId = sessionId;
     this.cwd = cwd;
     this.config = { ...defaults, ...config }; // Older index rows predate the permission picker.
@@ -65,6 +78,9 @@ export class Session {
   }
 
   get closing() { return !!this.#closing; }
+  get workerActive() { return !!this.#harness?.usable; }
+  get queued() { return this.#queue.length; }
+  get cachedBytes() { return this.transcript.bytes + (this.#history?.bytes ?? 0); }
   info() {
     const { sessionId, cwd, updatedAt, title, additionalDirectories } = this;
     return { sessionId, cwd, updatedAt, title, additionalDirectories };
@@ -72,14 +88,30 @@ export class Session {
   options() { return { configOptions: configOptions(this.config, this.#permissions?.available) }; }
   drain() { return this.#writes; }
 
-  #save() {
+  // Read current state on each attempt, so a delayed write cannot overwrite
+  // a newer setting with a snapshot from before the wait.
+  #store(fields, signal) {
+    // A rejected first save has no durable session or inserted turn to
+    // recover. Leave it eligible for suspension without publishing a row.
+    if (!fields && this.#recorded) this.#dirtyIndex = true;
+    return retryIndex(() => {
+      const patch = typeof fields === 'function' ? fields() : fields;
+      this.#index().save(patch ? { ...this, ...patch } : this);
+      this.#recorded = true;
+      this.#dirtySettings = false;
+      this.#dirtyIndex = false;
+    }, signal);
+  }
+
+  async #save(required = false) {
     this.updatedAt = new Date().toISOString();
     try {
-      this.#index().save(this);
-      this.#recorded = true;
+      await this.#store();
     } catch (error) {
       log.error('session/storage-failed', error, { sessionId: this.sessionId });
-      if (!this.#recorded) throw RequestError.internalError();
+      if (required || !this.#recorded) throw RequestError.internalError(undefined, this.#dirtySettings
+        ? 'The settings changed in this session but could not be saved. Retry the setting before continuing.'
+        : 'Could not save the session in the local index. Retry when it is writable.');
       this.#warnStorage();
     }
   }
@@ -142,23 +174,33 @@ export class Session {
         'with the same name.' });
   }
 
-  #alive() {
+  #alive(signal) {
+    if (signal?.aborted) throw RequestError.requestCancelled();
     if (this.#closing) throw RequestError.sessionNotFound(this.sessionId);
   }
 
-  #links() {
-    if (!this.#recorded) return new Map();
-    // Without them, links and embedded resources replay as the text Harness keeps.
-    try { return this.#index().links(this.sessionId); } catch { return new Map(); }
+  async #links(messages) {
+    let links = new Map();
+    if (this.#recorded) {
+      const warn = () => this.#send({ sessionUpdate: 'notice', severity: 'warning',
+        title: 'Some attachments could only be restored as text. Run --doctor to check the session index.' });
+      try { links = await retryIndex(() => this.#index().links(this.sessionId, warn, messages)); }
+      catch { warn(); }
+    }
+    for (const [id, { layout }] of this.#unwritten) links.set(id, layout);
+    return links;
   }
 
-  async #open(setup) {
+  async #open(setup, replay, signal) {
     // Only a client that declared form elicitation is offered ask_user_question.
     const questions = await formsSupported(this.client);
     this.#t3 = (await this.client.initialized)?.request?.info?.name === 't3-code';
-    this.#alive();
+    this.#alive(signal);
     const worker = this.#harness = new Harness(this.#manifest, this.cwd, this.sessionId, this.config,
-      event => this.transcript.job(event), () => {
+      event => {
+        this.transcript.job(event);
+        if (event.exitStatus) this.#idle();
+      }, () => {
         // A worker that ended by itself takes its running jobs along.
         if (this.#harness === worker) void this.#retire();
       }, questions);
@@ -173,9 +215,25 @@ export class Session {
     }
     this.#settingsChanged = !isDeepStrictEqual(before, this.options());
     await this.#syncTitle();
+    this.#history = undefined;
     if (this.started) {
-      const events = await worker.history();
-      this.transcript.restore(events, this.#links());
+      let events, inserted;
+      if (replay) {
+        events = inserted = await worker.history();
+      } else {
+        const pending = this.#recorded
+          ? await retryIndex(() => this.#index().pendingMessages(this.sessionId)) : [];
+        const state = await worker.overview(pending);
+        ({ events, inserted } = state);
+        this.#history = { worker, count: state.count };
+      }
+      if (this.#recorded) {
+        try { await retryIndex(() => this.#index().recover(this.sessionId, inserted)); }
+        catch (error) { this.#warnStorage(error); } // Unresolved keys remain blocked.
+      }
+      this.transcript.restore(events, replay ? await this.#links() : new Map());
+      const outcome = events.find(e => e.type === 'acp/outcome');
+      if (outcome && this.#status.state === 'idle') this.#status = { ...this.#status, ...outcome.data };
       this.teammates.restore(events);
     }
     // Changing the switch can create a native session before the first ACP
@@ -186,39 +244,107 @@ export class Session {
   // Resolves once a worker runs this session with `setup`, which the session
   // already uses unless a change is applying a new one. Rejects with an error
   // for the client and leaves no worker behind.
-  #ready(setup = this.#setup) {
+  #ready(setup = this.#setup, replay = false, signal) {
+    if (signal?.aborted) return Promise.reject(RequestError.requestCancelled());
     if (this.#closing) return Promise.reject(RequestError.sessionNotFound(this.sessionId));
     if (this.#opening) return this.#opening;
     if (this.#harness?.usable) return Promise.resolve();
-    const opening = this.#opening = this.#start(setup).finally(() => {
+    const opening = this.#opening = this.#start(setup, replay, signal).finally(() => {
       if (this.#opening === opening) this.#opening = undefined;
+      this.#idle();
     });
     // Every caller gets the error. An open that nobody waits for any more needs no report.
     opening.catch(() => {});
     return opening;
   }
 
-  async #start(setup) {
+  async #start(setup, replay, signal) {
     await this.#retire(); // A worker that has ended.
-    this.#alive();
+    this.#alive(signal);
+    // Only the request that started this worker may abandon its open. A
+    // cancelled request waiting for a shared worker leaves that worker alone.
+    const abort = () => { void this.#retire(); };
+    signal?.addEventListener('abort', abort, { once: true });
     try {
-      await this.#open(setup);
+      await this.#open(setup, replay, signal);
+      this.#alive(signal);
     } catch (error) {
-      log.error('session/open-failed', error, { sessionId: this.sessionId });
       await this.#retire();
+      if (signal?.aborted) throw RequestError.requestCancelled();
+      log.error('session/open-failed', error, { sessionId: this.sessionId });
       if (error instanceof RequestError) throw error;
       throw new RequestError(-32603, 'Harness could not open this session. Check its installation and model configuration.');
+    } finally {
+      signal?.removeEventListener('abort', abort);
     }
   }
 
   async #retire() {
+    this.#resources.active(this);
     const worker = this.#harness;
     if (!worker) return;
     await worker.close();
     if (this.#harness === worker) {
       this.#harness = undefined;
+      this.#history = undefined;
       this.transcript.retire();
     }
+  }
+
+  #canSuspend() {
+    return this.#harness?.usable && !this.#closing && !this.#opening && !this.#changing &&
+      !this.#running && !this.#active && !this.#queue.length && !this.teammates.busy &&
+      !this.transcript.background().length && !this.#dirtySettings && !this.#dirtyIndex && !this.#unwritten.size;
+  }
+
+  #idle() {
+    if (this.#closing || this.#running || this.#changing || this.#opening || this.#queue.length) return;
+    if (this.#unwritten.size || this.#dirtySettings || (this.#recorded && this.#dirtyIndex)) {
+      this.#scheduleRecovery();
+      return;
+    }
+    clearTimeout(this.#retryTimer);
+    this.#retryTimer = undefined;
+    this.#retryDelay = 250;
+    this.#storageWarning = false;
+    if (this.#canSuspend()) this.#resources.idle(this);
+  }
+
+  // One synchronous batch per timer tick. No worker call, prompt submission
+  // or outstanding asynchronous write can race a close or a later setting.
+  #scheduleRecovery() {
+    if (this.#retryTimer) return;
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = undefined;
+      if (this.#closing || this.#running || this.#changing || this.#opening || this.#queue.length) return;
+      try {
+        const index = this.#index();
+        if (this.#dirtySettings || this.#dirtyIndex) {
+          index.save(this);
+          this.#recorded = true;
+          this.#dirtySettings = this.#dirtyIndex = false;
+        }
+        let remaining = 16;
+        for (const [id, { key, layout }] of this.#unwritten) {
+          index.remember(this.sessionId, key, id, layout);
+          this.#unwritten.delete(id);
+          if (!--remaining) break;
+        }
+        this.#retryDelay = 250;
+      } catch {
+        this.#retryDelay = Math.min(this.#retryDelay * 2, 30000);
+      }
+      this.#idle();
+    }, this.#retryDelay).unref();
+  }
+
+  suspend() {
+    if (!this.#canSuspend()) return;
+    this.#history = undefined;
+    this.transcript.dropHistory();
+    // Opening again waits for the retiring worker and restores the native
+    // session, permissions and client setup. The index claim stays here.
+    void this.#retire().catch(error => log.error('session/suspend-failed', error, { sessionId: this.sessionId }));
   }
 
   // Match the native title, which dsh web can change too. If the worker cannot
@@ -228,7 +354,7 @@ export class Session {
       const { title, titledAt } = await this.#harness.title(this.title, this.titledAt);
       if (title === this.title) return;
       Object.assign(this, { title, titledAt });
-      if (this.#recorded) this.#index().save(this);
+      if (this.#recorded) await this.#store();
     } catch (error) {
       // A title never blocks a prompt.
       log.warn('session/title-sync-failed', { sessionId: this.sessionId, error });
@@ -237,30 +363,59 @@ export class Session {
 
   // Runs `work` after all earlier changes. A failure that a close caused
   // reports the session as gone.
-  #change(work) {
+  #change(work, signal) {
+    this.#alive(signal);
+    this.#resources.active(this);
     this.#changing++;
+    // Reject a withdrawn queue entry immediately. Keep its place in the
+    // chain so later changes cannot overtake earlier work.
+    const waiting = signal && Promise.withResolvers();
+    const withdraw = () => waiting.reject(RequestError.requestCancelled());
+    signal?.addEventListener('abort', withdraw, { once: true });
     const result = this.#changes.then(() => {
-      this.#alive();
+      signal?.removeEventListener('abort', withdraw);
+      this.#alive(signal);
       return work();
     }).catch(error => {
+      if (signal?.aborted && !error?.rollbackFailed) throw RequestError.requestCancelled();
       throw this.#closing ? RequestError.sessionNotFound(this.sessionId) : error;
     });
     this.#changes = result.then(() => {}, () => {}).finally(() => {
       this.#changing--;
       this.#pump();
     });
-    return result;
+    return waiting ? Promise.race([result, waiting.promise]) : result;
   }
 
   // Makes `setup` the session's own, completely, or changes nothing.
-  async #apply(setup) {
+  async #apply(setup, replay, signal) {
     await this.#opening?.catch(() => {});
-    this.#alive();
+    this.#alive(signal);
+    if (setup.servers.length) {
+      const bindings = new Map(this.bindings);
+      setup = { ...setup, servers: bindServers(setup.servers, bindings) };
+      if (bindings.size > this.bindings.size) {
+        // Reserve names before exposing them in this worker. Never reuse a
+        // previous tool name after a partial setup failure.
+        if (this.#recorded) await retryIndex(() => this.#index().bind(this.sessionId, bindings), signal);
+        this.#alive(signal);
+        this.bindings = bindings;
+      }
+    }
     const worker = this.#harness;
     if (worker?.usable) {
+      const configure = next => worker.configure({}, { servers: next.servers,
+        directories: next.additionalDirectories, systemPrompt: next.systemPrompt });
       try {
-        this.#missing = await worker.configure({}, { servers: setup.servers,
-          directories: setup.additionalDirectories, systemPrompt: setup.systemPrompt });
+        const missing = await configure(setup);
+        // The worker may already have replaced its roots and MCP servers.
+        // Restore the last accepted setup before allowing another turn.
+        if (signal?.aborted) {
+          try { await configure(this.#setup); }
+          catch { await this.#retire(); }
+          throw RequestError.requestCancelled();
+        }
+        this.#missing = missing;
       } catch (error) {
         log.error('session/setup-failed', error, { sessionId: this.sessionId });
         // Harness refused the system prompt and kept the earlier setup.
@@ -273,34 +428,80 @@ export class Session {
       }
     } else if (this.started || setup.systemPrompt || this.config.permissions !== 'default' || this.config.teamwork) {
       // Opening applies the setup. Only Harness can tell whether it uses a system prompt.
-      await this.#ready(setup);
+      await this.#ready(setup, replay, signal);
     }
-    this.#alive();
+    this.#alive(signal);
     const moved = !isDeepStrictEqual(this.additionalDirectories, setup.additionalDirectories);
     this.#setup = setup;
     this.additionalDirectories = setup.additionalDirectories;
     if (moved && this.#recorded) {
       // Not activity, so the session keeps its place in the list.
-      try { this.#index().save(this); } catch (error) { this.#warnStorage(error); }
+      try { await this.#store(); } catch (error) { this.#warnStorage(error); }
     }
+  }
+
+  // Snapshot live rows immediately, even while a prompt is running. A worker
+  // opened without replay holds only the old log boundary. Fetch exactly that
+  // prefix once, without reviving old board entries or replacing live terminals.
+  #snapshot() {
+    const current = this.transcript.snapshot();
+    const history = this.#history;
+    return async () => {
+      if (!history) return current;
+      if (!history.rows) {
+        const events = await history.worker.history(history.count);
+        const prior = new Transcript(this.cwd, () => {});
+        prior.restore(events, await this.#links());
+        history.rows = prior.snapshot().filter(row => !['team', 'todos'].includes(row.plan?.planId));
+        history.bytes = prior.bytes;
+      }
+      return [...history.rows, ...current];
+    };
   }
 
   // ACP's resume replaces the whole setup. Updates wait from the moment the
   // request arrives: a replay is complete, and nothing live comes between its
   // parts. A resume that fails sends nothing at all.
-  async resume(setup, replay) {
+  async resume(setup, replay, signal, page) {
+    if (page && (this.#active || this.transcript.background().length)) {
+      throw RequestError.invalidRequest(undefined, 'Page history only when the session is idle.');
+    }
+    let pageInfo;
     const release = Promise.withResolvers();
     const written = this.#hold(release.promise);
     // A worker that runs now keeps the transcript current. Each later event
     // comes after the release, so it is not part of this snapshot.
-    let rows = replay && this.#harness?.usable && !this.#opening ? this.transcript.snapshot() : undefined;
+    const snapshot = replay && !page && this.#harness?.usable && !this.#opening ? this.#snapshot() : undefined;
     let children = this.#harness?.usable && !this.#opening ? this.teammates.snapshot(replay) : undefined;
     try {
       await this.#change(async () => {
-        await this.#apply(setup);
-        // A worker that opened just now restored the transcript from Harness.
-        if (replay) rows ??= this.transcript.snapshot();
+        // Validate an older page before replacing this client's setup. A bad
+        // cursor must not revoke its extra folders or start new MCP servers.
+        let part;
+        if (page?.before) {
+          if (!this.started) throw RequestError.invalidParams(undefined, 'Invalid history cursor.');
+          const cold = !this.#harness?.usable;
+          try {
+            await this.#ready(noSetup, false, signal);
+            part = await this.#harness.historyPage(page);
+            if (part.invalid) throw RequestError.invalidParams(undefined, 'Invalid history cursor.');
+          } catch (error) {
+            if (cold) await this.#retire();
+            throw error;
+          }
+        }
+        await this.#apply(setup, replay && !page, signal);
         children ??= this.teammates.snapshot(replay);
+        let rows;
+        if (page) {
+          part ??= this.started ? await this.#harness.historyPage(page) : { events: [], page: { count: 0 } };
+          pageInfo = part.page;
+          const prior = new Transcript(this.cwd, () => {});
+          const ids = part.events.filter(e => e.type === 'user/message').map(e => e.data.id);
+          prior.restore(part.events, await this.#links(ids));
+          rows = [...prior.snapshot(), ...this.transcript.backgroundSnapshot()];
+        } else if (replay) rows = await (snapshot ?? this.#snapshot())();
+        this.#alive(signal);
         release.resolve([
           ...replay ? [...rows, ...children.history, { sessionUpdate: 'replay_complete' }] : this.transcript.backgroundSnapshot(),
           ...children.current,
@@ -309,30 +510,37 @@ export class Session {
           { sessionUpdate: 'session_info_update', ...(this.title && { title: this.title }), updatedAt: this.updatedAt },
         ]);
         this.#announce();
-      });
+      }, signal);
     } finally {
       release.resolve([]);
     }
     await written;
-    return { ...this.options(), availableCommands: [] };
+    return { ...this.options(), availableCommands: [], ...(pageInfo && { _meta: { [historyKey]: pageInfo } }) };
   }
 
   // Starts the worker now. Use it when only Harness can check the setup.
-  open() { return this.#ready(); }
+  open(signal) { return this.#ready(this.#setup, false, signal); }
 
-  async configure(params) {
+  async configure(params, signal) {
     // Write the update before the response. Outside the change, because a resume
     // that came later holds the updates until it is done.
     const settings = await this.#change(async () => {
       select(this.config, params);
       const { configId, value } = params;
-      if (this.config[configId] === value) return this.options();
+      const prior = this.config[configId];
+      if (this.config[configId] === value) {
+        if (this.#dirtySettings) {
+          await this.#save(true);
+          this.#announce();
+        }
+        return this.options();
+      }
       if (configId === 'permissions' || configId === 'teamwork') {
         // An existing approval must be answered or cancelled under the policy
         // that asked it. Do not change the permissions of in-flight work.
         if (this.#active) throw RequestError.invalidRequest(undefined,
           'Wait for the current turn to finish before changing permissions or teamwork.');
-        if (configId === 'permissions') await this.#ready();
+        if (configId === 'permissions') await this.#ready(this.#setup, false, signal);
       }
       await this.#opening?.catch(() => {});
       // The SDK admits images asynchronously, then captures the first step's
@@ -340,7 +548,7 @@ export class Session {
       // replace the picture with a placeholder on a text-only model.
       const item = this.#active?.item;
       if (configId === 'model' && item?.admittingImage && !item.inserted) await item.promise.catch(() => {});
-      this.#alive();
+      this.#alive(signal);
       const worker = this.#harness;
       if (configId === 'teamwork') {
         // The delegation tools and their prompt guidance are profile plugins.
@@ -348,15 +556,11 @@ export class Session {
         if (this.transcript.background().length) throw RequestError.invalidRequest(undefined,
           'Finish background commands before switching Agent teamwork.');
         await this.#retire();
-        this.#alive();
+        this.#alive(signal);
         const previous = this.config;
         this.config = { ...previous, teamwork: value };
-        try { await this.#ready(); }
+        try { await this.#ready(this.#setup, false, signal); }
         catch (error) { this.config = previous; throw error; }
-        // T3 treats a plan update between turns as a request to run again.
-        // Its picker is applied just before the next prompt is submitted.
-        if (this.#t3) this.#boardPending = true;
-        else this.transcript.showTeam(value, true);
       } else if (worker?.usable) {
         // Only this setting. Harness can change the mode by itself during a turn.
         try {
@@ -374,31 +578,62 @@ export class Session {
       } else if (configId === 'permissions') {
         throw RequestError.internalError();
       }
-      this.#alive();
-      this.config = { ...this.config, [configId]: value };
-      this.#save();
+      // The SQLite commit is the point of no return. While waiting for
+      // another writer, a turn finishing concurrently still sees the old pick.
+      const updatedAt = new Date().toISOString();
+      const candidate = () => ({ config: { ...this.config, [configId]: value },
+        updatedAt: this.updatedAt > updatedAt ? this.updatedAt : updatedAt });
+      try {
+        this.#alive(signal);
+        await this.#store(candidate, signal);
+      } catch (error) {
+        if (signal?.aborted || this.#closing) {
+          this.config = { ...this.config, [configId]: prior };
+          try {
+            if (configId === 'teamwork') await this.#retire();
+            else if (configId === 'permissions') this.#permissions = await worker.permissions(prior);
+            else if (worker?.usable) await worker.configure({ [configId]: prior });
+          } catch {
+            await this.#retire();
+            throw Object.assign(RequestError.internalError(undefined,
+              'The previous setting could not be confirmed. Reopen the session and check its settings.'), { rollbackFailed: true });
+          }
+          throw error;
+        }
+        // A real disk failure keeps the worker's selection pending, just as
+        // before. It must be saved before the next prompt can be submitted.
+        Object.assign(this, candidate());
+        this.#dirtySettings = this.#settingsChanged = true;
+        throw RequestError.internalError(undefined,
+          'The settings changed in this session but could not be saved. Retry the setting before continuing.');
+      }
+      Object.assign(this, candidate());
+      if (configId === 'teamwork') {
+        // T3 treats board updates between turns as requests to run again.
+        if (this.#t3) this.#boardPending = true;
+        else this.transcript.showTeam(value, true);
+      }
       const options = this.options();
       this.#settingsChanged = false;
       this.#send({ sessionUpdate: 'config_option_update', ...options });
       return options;
-    });
+    }, signal);
     await this.drain();
     return settings;
   }
 
   // Index the title first. A client may only hear success once it is stored.
-  async setTitle(title) {
+  async setTitle(title, signal) {
     const result = await this.#change(async () => {
       await this.#opening?.catch(() => {});
-      this.#alive();
+      this.#alive(signal);
       const next = { title, titledAt: Date.now() };
-      this.#index().save({ ...this, ...next });
-      this.#recorded = true;
+      await this.#store(next, signal);
       Object.assign(this, next);
       if (this.#harness?.usable) await this.#syncTitle();
       this.#send({ sessionUpdate: 'session_info_update', title: this.title });
       return this.title;
-    });
+    }, signal);
     await this.drain();
     return result;
   }
@@ -407,28 +642,41 @@ export class Session {
     const mode = active ? 'plan' : 'default';
     if (this.config.mode === mode) return;
     this.config = { ...this.config, mode };
-    this.#save();
+    // The turn saves the current mode before reporting idle.
     this.#send({ sessionUpdate: 'config_option_update', ...this.options() });
   }
 
   prompt({ prompt, idempotencyKey: key }, signal) {
     if (signal.aborted) throw RequestError.requestCancelled();
+    this.#alive();
     let item;
     if (key != null) {
-      const messageId = this.#unwritten.get(key) ?? (this.#recorded && this.#index().lookup(this.sessionId, key));
-      if (messageId) return { messageId };
       item = this.#pending.get(key);
+      if (!item) {
+        const unsaved = this.#unwritten.entries().find(([, record]) => record.key === key);
+        const messageId = unsaved?.[0] ?? (this.#recorded && this.#index().lookup(this.sessionId, key));
+        if (messageId) return { messageId };
+      }
     }
     if (!item) {
-      if (Buffer.byteLength(JSON.stringify(prompt)) > maxPromptBytes) {
+      const bytes = Buffer.byteLength(JSON.stringify(prompt));
+      if (bytes > maxPromptBytes) {
         throw RequestError.invalidParams(undefined, 'A prompt can have at most 32 MiB.');
       }
       // Only after the lookup, so a retry keeps its message ID even after the
       // model changed. While a change runs the model can still take pictures, so
       // the check before sending decides.
-      const content = prepareContent(prompt,
-        this.#changing ? { ...this.config, inputModalities: ['text', 'image'] } : this.config);
-      item = { content, prompt, key, ...Promise.withResolvers(), inserted: false };
+      const queuedBytes = this.#running || this.#changing || this.#queue.length ? bytes : 0;
+      if (queuedBytes) this.#resources.reserve(this.#queue.length, queuedBytes);
+      try {
+        const config = this.#changing ? { ...this.config, inputModalities: ['text', 'image'] } : this.config;
+        item = { content: prepareContent(prompt, config), prompt, key, queuedBytes,
+          ...Promise.withResolvers(), inserted: false };
+      } catch (error) {
+        this.#resources.release(queuedBytes);
+        throw error;
+      }
+      this.#resources.active(this);
       if (key != null) this.#pending.set(key, item);
       this.#queue.push(item);
       this.#pump();
@@ -438,7 +686,7 @@ export class Session {
       if (this.#active?.item === item) this.#active.turn.cancel();
       else {
         const at = this.#queue.indexOf(item);
-        if (at >= 0) this.#reject(this.#queue.splice(at, 1)[0], RequestError.requestCancelled());
+        if (at >= 0) this.#reject(this.#dequeue(at), RequestError.requestCancelled());
       }
     };
     signal.addEventListener('abort', withdraw, { once: true });
@@ -456,12 +704,31 @@ export class Session {
       this.#boardPending = false;
       this.transcript.showTeam(this.config.teamwork, true);
     }
-    try { this.#index().remember(this.sessionId, item.key, messageId, contentLayout(item.content)); }
-    catch (error) {
-      // Once inserted, even a storage failure cannot turn success into an
-      // unanswered prompt or a duplicate tool invocation on this connection.
-      if (item.key != null) this.#unwritten.set(item.key, messageId);
-      this.#warnStorage(error);
+    const layout = contentLayout(item.content);
+    const fields = linkDetails(item.prompt);
+    if (fields.length) {
+      item.display = this.#harness.linkDetails(messageId, fields).catch(error => this.#warnStorage(error));
+    }
+    // Retries can arrive before SQLite is writable. Immediately make them
+    // observe this insertion, then wait for persistence before reporting idle.
+    // Message IDs also distinguish multiple unkeyed attachments. No prompt
+    // content is needed to retry a failed layout write.
+    if (item.key != null || layout.length) this.#unwritten.set(messageId, { key: item.key, layout });
+    item.saved = retryIndex(() => this.#index().remember(this.sessionId, item.key, messageId, layout))
+      .then(() => this.#unwritten.delete(messageId), error => this.#warnStorage(error));
+  }
+
+  // A writer can acquire the index between reservation and enqueue. Retry at
+  // turn end and close, even if neither receipt write could run at insertion.
+  async #flushReceipts() {
+    for (const [messageId, { key, layout }] of this.#unwritten) {
+      try {
+        await retryIndex(() => this.#index().remember(this.sessionId, key, messageId, layout));
+        this.#unwritten.delete(messageId);
+      } catch (error) {
+        this.#warnStorage(error);
+        break;
+      }
     }
   }
 
@@ -470,9 +737,16 @@ export class Session {
     item.reject(error);
   }
 
+  #dequeue(at = 0) {
+    const [item] = this.#queue.splice(at, 1);
+    this.#resources.release(item.queuedBytes);
+    return item;
+  }
+
   #pump() {
-    if (this.#running || this.#closing || this.#changing || !this.#queue.length) return;
-    this.#running = this.#run(this.#queue.shift()).finally(() => {
+    if (this.#running || this.#closing || this.#changing) return;
+    if (!this.#queue.length) return this.#idle();
+    this.#running = this.#run(this.#dequeue()).finally(() => {
       this.#running = undefined;
       this.#pump();
     });
@@ -525,12 +799,24 @@ export class Session {
       if (blocks && !signal.aborted && this.#permissions?.full) await turn.confirmFullAccess();
       if (blocks && !signal.aborted) {
         // Store the session before Harness can hold anything of it.
-        if (!this.started || !this.#recorded) {
+        if (!this.started || !this.#recorded || this.#dirtySettings) {
+          const previous = this.started;
           this.started = true;
-          this.#save();
+          try { await this.#save(true); }
+          catch (error) { this.started = previous; throw error; }
         }
         submitted = true;
-        await this.#harness.run(turn, blocks);
+        await this.#harness.run(turn, blocks, item.key == null ? undefined : {
+          beforeSubmit: async () => {
+            await retryIndex(() => this.#index().reserve(this.sessionId, item.key, contentLayout(item.content)), signal);
+            item.reserved = true;
+          },
+          onDispatch: () => { item.dispatched = true; },
+          onReceipt: messageId => {
+            item.queued = retryIndex(() => this.#index().queued(this.sessionId, item.key, messageId))
+              .catch(error => this.#warnStorage(error));
+          },
+        });
       }
     } catch (error) {
       failure = error;
@@ -548,14 +834,22 @@ export class Session {
       if (refused) failure = refused;
       else await this.#retire();
     }
+    await Promise.all([item.queued, item.saved, item.display]);
     this.teammates.finish(signal.aborted);
     const status = turn.finish(failure);
     if (!item.inserted) {
+      // A clean SDK wait discarded any unused inbox entry. A decoder refusal
+      // precedes enqueueing. A lost worker, in contrast, may have run the prompt.
+      if (item.reserved && (!item.dispatched || !failure || failure.code === -32602)) {
+        try { await retryIndex(() => this.#index().withdraw(this.sessionId, item.key)); }
+        catch (error) { this.#warnStorage(error); }
+      }
       this.#reject(item, signal.aborted ? RequestError.requestCancelled() :
         failure instanceof RequestError ? failure : new RequestError(-32603, 'Harness did not insert this prompt.'));
     }
     if (this.#recorded && item.inserted) {
-      this.#save();
+      await this.#flushReceipts();
+      await this.#save();
       this.#send({ sessionUpdate: 'session_info_update', updatedAt: this.updatedAt });
     }
     this.#active = undefined;
@@ -564,7 +858,10 @@ export class Session {
   }
 
   cancel() {
-    for (const item of this.#queue.splice(0)) this.#reject(item, RequestError.requestCancelled());
+    for (const item of this.#queue.splice(0)) {
+      this.#resources.release(item.queuedBytes);
+      this.#reject(item, RequestError.requestCancelled());
+    }
     this.#active?.turn.cancel();
   }
 
@@ -594,6 +891,8 @@ export class Session {
   }
 
   async #dispose(preserveEmpty) {
+    clearTimeout(this.#retryTimer);
+    this.#resources.active(this);
     try {
       this.cancel();
       // While a worker opens, no turn is in Harness yet. Stop the open, and the
@@ -608,14 +907,12 @@ export class Session {
       await this.drain();
       // Explicit close permits later resume even with an empty history.
       // A discovery probe that just drops stdin leaves no session behind.
-      if (preserveEmpty && !this.#recorded) this.#save();
+      await this.#flushReceipts();
+      if (this.#dirtySettings || (preserveEmpty && !this.#recorded)) await this.#save(true);
     } finally {
       // MCP settings can hold secrets. Nothing of the setup outlives the session.
       this.#setup = noSetup;
-      if (this.#recorded) {
-        try { this.#index().release(this.sessionId); }
-        catch { /* An owner check later finds that this process has ended. */ }
-      }
+      if (this.#recorded) await retryIndex(() => this.#index().release(this.sessionId));
     }
   }
 }

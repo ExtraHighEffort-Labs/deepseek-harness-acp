@@ -29,6 +29,7 @@ export class Teammates {
 
   has(id) { return this.#children.has(id); }
   running(id) { return this.#children.get(id)?.runId; }
+  get busy() { return this.#children.values().some(child => child.runId); }
 
   #register({ id, parent, name, cwd }) {
     if (!id || id === this.#root || !fullyQualified(cwd)) return;

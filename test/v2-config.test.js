@@ -161,6 +161,34 @@ test('v2 uses real Harness stdio and HTTP MCP registrations and removes omitted 
   }
 });
 
+test('a server keeps its tools when a similar name is added, removed and restored across a restart',
+  { timeout }, async t => {
+    const original = { ...stdio, name: 'my server' };
+    const added = { ...await httpServer(t), name: 'my-server' };
+    const c = await v2(t, [original]);
+    const first = await c.turn(2, 'mcp');
+    const tool = first.messages.find(u => u.name).name;
+    const invoke = name => 'call ' + JSON.stringify([name, {}]);
+    const restored = await c.resume(3, { mcpServers: [added, original] });
+    assert.ok(!restored.updates.some(u => u.sessionUpdate === 'notice'));
+    assert.equal((await c.turn(4, invoke(tool))).text, 'Answer stdio-ack-739');
+    await c.resume(5, { mcpServers: [added] });
+    const other = await c.turn(6, 'mcp');
+    const otherTool = other.messages.find(u => u.name).name;
+    assert.notEqual(otherTool, tool);
+    assert.equal(other.text, 'Answer http-ack-321');
+    await c.resume(7);
+    await c.shutdown();
+
+    const d = await v2(t, [], c);
+    await d.resume(8, { mcpServers: [original, added] });
+    assert.equal((await d.turn(9, invoke(tool))).text, 'Answer stdio-ack-739');
+    assert.equal((await d.turn(10, invoke(otherTool))).text, 'Answer http-ack-321');
+    await d.shutdown();
+    const index = await readFile(join(c.home, 'deepseek-harness-acp', 'index.sqlite'));
+    for (const name of [original.name, added.name, added.url, 'synthetic-value']) assert.equal(index.includes(name), false);
+  });
+
 test('v2 listing paginates and rejects cursors reused for another directory', { timeout }, async t => {
   const c = await v2(t);
   const ids = new Set([c.sessionId]);

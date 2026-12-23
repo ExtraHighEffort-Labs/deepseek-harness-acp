@@ -2,7 +2,7 @@
 
 # Architecture & ACP Protocol Reference
 
-Technical overview of **DeepSeek Harness ACP** (`v0.0.102`), its ACP v2/v1 protocol surface, internal modules, and offline verification suite.
+Technical overview of **DeepSeek Harness ACP** (`v0.0.103`), its ACP v2/v1 protocol surface, internal modules, and offline verification suite.
 
 ## Contents
 
@@ -26,6 +26,7 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 | **Questions** | Native `ask_user_question` via `elicitation/create` for clients supporting forms | Disabled |
 | **Account** | `auth/status`, `auth/status_update`, opt-in browser sign-in/sign-out (`DSH_ACP_ACCOUNT_AUTH=1`) | Account-only billing guard |
 | **Session Lifecycle** | `session/list`, `session/resume` + history replay, `session/set_title`, `session/delete`, prompt retries, cancel, ordered close | New, prompt, cancel, close |
+| **Context usage** | `usage_update` reports the latest context token count and available capacity. Unknown costs are omitted. | Unavailable |
 | **File Changes** | Structured absolute paths + bounded Git patches from `write`, `edit`, and `apply_patch` | Text only |
 | **Shell & Terminals** | Agent-owned terminal updates, base64 output, exit status, background tracking, `tool_call/cancel` & `terminal/cancel` | Text only |
 | **Plans** | Markdown plan review and todo-list updates | Disabled |
@@ -49,10 +50,29 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 
 - [`src/worker.js`](../src/worker.js) & [`src/v2/worker.js`](../src/v2/worker.js) — Boot Harness's `sdk` profile per active workspace over an ordered private IPC pipe.
   - Prompt admission waits for native `user/message` insertion to acknowledge a v2 `messageId`, and waits for `session/wait` and `turn/end` to settle the turn.
-  - The v2 plugin appends bounded display metadata via ignorable plugin records: text tool output capped at 32,768 UTF-16 code units, live terminal display at 64 KiB, and rendered patches at 128 Ki UTF-16 code units (falling back to paths/operations for huge diffs). The output of a command that was stopped or ran in the background is saved the same way (64 KiB), because Harness's own tool result doesn't have it.
+  - The v2 plugin caps tool text at 32,768 UTF-16 code units, terminal output at 64 KiB and rendered patches at 128 Ki UTF-16 code units. [Terminal output](../src/v2/terminal-output.js) preserves a prefix and a rolling tail on UTF-8 boundaries. When the tool result lacks the full display, the worker saves a bounded snapshot for replay.
 - [`src/v2/session.js`](../src/v2/session.js) — Reconstructs history from Harness on `session/resume` with `replayFrom: { type: "start" }`, emits `replay_complete`, current state, and session info, and never re-executes past tools or approvals. Omitting `replayFrom` reattaches live background terminals and current state without replaying history.
 
 ### Storage, Locks & Concurrency
+
+[Session resources](../src/v2/resources.js) account for waiting prompts across the connection and evict the least recently used eligible worker first. A suspended session retains its index claim, saved settings and live client setup. Reopening uses the normal permission and billing checks. The [setup guide](setup.md) lists all four limits.
+
+Brief SQLite write conflicts use bounded asynchronous retries. Only the database operation repeats. The adapter checks the selected billing route after any wait for a prompt reservation and before sending the prompt. An external credential change invalidates the worker even if no other ACP session has used the account.
+
+Reconnecting without `replayFrom` transfers current state, the most recent recorded stop reason, teammate associations and matching recovery IDs. The worker scans the log in batches of 128 events, records the history boundary and defers attachment reads until a replay request. Later replay combines that prefix with the live updates since reconnection.
+
+Two optional ACP v2 extensions use `_meta`. Clients that omit them retain the existing responses.
+
+- For an idle session, send `session/resume` with `replayFrom: {"type":"start"}` and `"_meta":{"deepseek-harness-acp/history":{"limit":20}}`. The newest page arrives in chronological order, followed by `replay_complete` and current state. The result echoes the history key with `count` and, when older turns exist, `nextCursor`. Pass that value as `cursor` inside the same options object. Prepend older pages. Cursors are scoped to the session and remain stable across appends. Each request accepts 1–100 user turns and replaces the client setup like any other resume.
+- Send `session/list` with `"_meta":{"deepseek-harness-acp/stats":true}`. The result returns aggregate counts under the same key for sessions, workers, idle workers, queued prompts, concurrent and waiting starts, the startup limit, last successful startup time in milliseconds, SQLite busy retries and byte usage. `adapterRssBytes` measures the adapter process. `cachedBytes`, `queuedBytes` and `budgetBytes` describe the [payload allowance](setup.md#environment-variables).
+
+A cancelled configuration request restores the prior setting if the index commit is still pending. After a storage failure, an idle session retries settings and up to 16 message records at a time, backing off from 250 ms to 30 seconds. It never resubmits a prompt to recover an index write.
+
+The adapter pages the SQLite index by timestamp and session ID, then merges live sessions. Close and delete retry a busy ownership release while other requests continue. If the index stays busy past the retry window, the adapter reports an error and continues trying to release ownership in the background.
+
+The worker records the context count, window size and associated message position in an optional Harness plugin record. Reopening a session restores the last reported reading. For older logs, the worker uses the latest assistant message that reported usage and the native meter when available.
+
+For a keyed prompt, the adapter reserves the hashed key before dispatch and records the enqueue receipt separately from insertion. On restart, it can recover a missing submission record from the exact user message ID in native history. It refuses to resubmit a key whose outcome is uncertain. MCP naming records hold only hashes of the original name and assigned alias. An older session starts reserving aliases the first time this version receives its server list.
 
 - [`src/v2/store.js`](../src/v2/store.js) — Local SQLite index (`node:sqlite`) under `<DSH_HOME>/deepseek-harness-acp/index.sqlite`. Tracks workspace paths, extra folders, titles, timestamps, settings, ownership, hashed retry keys, message IDs, layout metadata, and deleted session IDs. Discovery probes that never send a prompt leave no entry; explicit `session/close` preserves even empty sessions.
 - [`src/v2/owner.js`](../src/v2/owner.js) — Enforces single-process ownership per session using reusable `owner-N.sqlite` lock files beside the index, recovering safely from crashes even when Windows reuses PIDs.

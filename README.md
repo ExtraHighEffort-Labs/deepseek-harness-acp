@@ -1,12 +1,13 @@
 # ![DeepSeek Harness ACP](assets/banner.svg)
 
-**Linux** [![Linux build status](https://codebuild.us-east-1.amazonaws.com/badges?uuid=eyJlbmNyeXB0ZWREYXRhIjoiSER3U2JLSm1MV0RWczVIMzcvUHpJNWJkU01aM2wzY2NscGRNazRweTJxNUJyWEUyNTRzS0o1ZzhzQjBoQ2RkNXNRb2FwYjhmbEVvVEdYQmdFUnFDUDJZPSIsIml2UGFyYW1ldGVyU3BlYyI6IlJyR3JJWW03TElCSEJSeTEiLCJtYXRlcmlhbFNldFNlcmlhbCI6MX0%3D&branch=main)](CONTRIBUTING.md#codebuild-checks) · **Windows** [![Windows build status](https://codebuild.us-east-1.amazonaws.com/badges?uuid=eyJlbmNyeXB0ZWREYXRhIjoiQ0RQNEFPOEo2a2VaeGtLb0I5cFFXVFdiNFgzSTNlL2RGNUVjYUV0TjJlbmR3RG9JSWk3ajVnMjVpMXk2VldVQ2tJUjRUT0JFaHVDTTFyRnFkTjhCdFpZPSIsIml2UGFyYW1ldGVyU3BlYyI6IkV1Q2l2RWFDUWtxWnNqeUMiLCJtYXRlcmlhbFNldFNlcmlhbCI6MX0%3D&branch=main)](CONTRIBUTING.md#codebuild-checks)
-
-[![Release v0.0.102](https://img.shields.io/badge/release-v0.0.102-0f766e)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.102)
+[![CodeBuild checks](https://img.shields.io/badge/CodeBuild-Linux%20%2B%20Windows-315272)](CONTRIBUTING.md#codebuild-checks)
+[![Beta v0.0.103](https://img.shields.io/badge/beta-v0.0.103-0f766e)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases)
 [![ACP v2 preview and v1](https://img.shields.io/badge/ACP-v2%20preview%20%2B%20v1-5556ae)](docs/architecture.md#acp-v2-vs-v1-protocol-coverage)
 [![MIT license](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
 
 Connect **DeepSeek Harness** to **T3 Code** or another [Agent Client Protocol](https://agentclientprotocol.com/) client. Review plans and diffs, approve commands, and follow teammates on a shared task board without leaving your editor.
+
+This is the **0.0.103 beta**. For published builds, see [ExtraHighEffort Labs releases](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases). The maintainer promotes an approved release branch to `prod` separately.
 
 [Quick start](#quick-start) · [User guide](docs/guide.md) · [Troubleshooting](docs/troubleshooting.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
@@ -16,16 +17,18 @@ You need npm and a supported Node.js runtime (`^24.22.3 || >=26.13.1`). On Windo
 
 ### 1. Install Harness and the adapter
 
+For the beta, [verify the 0.0.103 archive](docs/setup.md#verify-the-download) and run the command for your platform in the download folder. If the beta is unavailable, use the [published 0.0.102 build](docs/setup.md#install-00102).
+
 **macOS and Linux**
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.3.0-rc.4 https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.102/deepseek-harness-acp-0.0.102-repack.2.tgz
+npm install -g @deepseek-ai/dsh@0.3.0-rc.4 ./deepseek-harness-acp-0.0.103.tgz
 ```
 
 **Windows PowerShell**
 
 ```powershell
-npm.cmd install -g @deepseek-ai/dsh@0.3.0-rc.4 https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.102/deepseek-harness-acp-0.0.102-repack.2.tgz
+npm.cmd install -g @deepseek-ai/dsh@0.3.0-rc.4 ./deepseek-harness-acp-0.0.103.tgz
 ```
 
 [Verify the download](docs/setup.md#verify-the-download) · [Run from source](CONTRIBUTING.md#local-setup) · [Check compatibility](docs/setup.md#compatibility)
@@ -75,6 +78,7 @@ T3 Code’s approval policy and the Harness sandbox are separate. **Full access*
 
 - **Bring in context.** Add [files, images, and workspace folders](docs/guide.md#attachments) or [transcribe voice clips locally](docs/audio.md).
 - **Manage a session.** [Resume earlier work](docs/guide.md#session-titles--deletion), inspect diffs, and [stop a running command](docs/guide.md#stopping--cancelling-work).
+- **Move a conversation.** [Browse saved turns, export a copy or import it into another workspace](docs/sessions.md).
 - **Integrate another client.** Compare [ACP v2 preview and v1](docs/architecture.md#acp-v2-vs-v1-protocol-coverage), including terminal events, question forms, and MCP server support.
 
 [All documentation](docs/README.md) · [Provider settings](docs/setup.md#environment-variables) · [Report a bug](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/issues/new?template=bug_report.yml)

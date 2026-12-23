@@ -17,6 +17,7 @@
 - [Delegate work and follow the shared task board](guide.md#agent-teamwork)
 - [Attach files and images](guide.md#attachments) or [add a workspace folder](guide.md#extra-workspace-folders)
 - [Resume, rename and delete sessions](guide.md#session-titles--deletion)
+- [Browse history, move a conversation or repair the index](sessions.md)
 - [Stop a command or cancel a turn](guide.md#stopping--cancelling-work)
 
 ## Diagnose a problem or build an integration

@@ -14,17 +14,28 @@ On Windows x64, `--print-config` prefers the adapter’s bundled Node.js runtime
 
 ## Verify the download
 
-Choose the **0.0.104** beta from [ExtraHighEffort Labs releases](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases) when available, or use the archive and checksum supplied with the candidate. Download both `deepseek-harness-acp-0.0.104.tgz` and `deepseek-harness-acp-0.0.104.tgz.sha256` to the same folder. Check the digest against the release notes before installing.
+Save the archive and its matching checksum to the same folder.
+
+| Release | Download | Instructions |
+| --- | --- | --- |
+| [0.0.103 stable](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.103) | [Archive](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.103/deepseek-harness-acp-0.0.103.tgz) · [SHA-256](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.103/deepseek-harness-acp-0.0.103.tgz.sha256) | [Install stable](#install-00103) |
+| [0.0.104 beta](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104) | [Archive](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.104/deepseek-harness-acp-0.0.104.tgz) · [SHA-256](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.104/deepseek-harness-acp-0.0.104.tgz.sha256) | [Try alongside stable](#try-00104-alongside-stable) |
+
+The examples use the stable archive. For the beta, replace `0.0.103` with `0.0.104` in both filenames.
 
 | Platform | Run in the download folder |
 | --- | --- |
-| macOS | `shasum -a 256 -c deepseek-harness-acp-0.0.104.tgz.sha256` |
-| Linux | `sha256sum -c deepseek-harness-acp-0.0.104.tgz.sha256` |
-| PowerShell | `(Get-FileHash -Algorithm SHA256 -LiteralPath .\deepseek-harness-acp-0.0.104.tgz).Hash -eq ((Get-Content -Raw .\deepseek-harness-acp-0.0.104.tgz.sha256) -split '\s+')[0]` |
+| macOS | `shasum -a 256 -c deepseek-harness-acp-0.0.103.tgz.sha256` |
+| Linux | `sha256sum -c deepseek-harness-acp-0.0.103.tgz.sha256` |
+| PowerShell | `(Get-FileHash -Algorithm SHA256 -LiteralPath .\deepseek-harness-acp-0.0.103.tgz).Hash -eq ((Get-Content -Raw .\deepseek-harness-acp-0.0.103.tgz.sha256) -split '\s+')[0]` |
 
 Continue only if the command reports `OK` or `True` and the digest matches the release notes. A checksum mismatch means you should download the archive again.
 
-## Test the 0.0.104 candidate
+<a id="test-the-00104-candidate"></a>
+
+## Try 0.0.104 alongside stable
+
+The [beta](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104) adds [steering, branching and per-turn token counts](guide.md#interactive-work-in-acp-v2) for compatible ACP v2 clients. Back up your Harness home before trying the beta with existing sessions. We recommend Harness `0.3.0-rc.4`. Windows and Linux passed verification. macOS is unverified.
 
 To keep your current global installation, start in an empty directory containing the verified archive. With [Harness installed](#compatibility), run the following commands. Use `npm.cmd` on Windows if needed.
 
@@ -34,13 +45,13 @@ node node_modules/deepseek-harness-acp/src/cli.js --version
 node node_modules/deepseek-harness-acp/src/cli.js --print-config
 ```
 
-Check for `v0.0.104` and use the printed paths in a [separate T3 Code provider](../README.md#3-connect-t3-code). Keep the directory in place. Providers share your Harness home unless you set a separate `DSH_HOME`. A new home requires its own sign-in. Back up your original home before testing with existing sessions.
+Check for `v0.0.104` and use the printed paths in a [separate T3 Code provider](../README.md#3-connect-t3-code). Keep the directory in place. Providers share your Harness home unless you set a separate `DSH_HOME`. A new home requires its own sign-in.
 
-For a global installation follow the [quick start](../README.md#quick-start).
+To replace the global adapter instead, use the [beta release instructions](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104#install-and-verify).
 
 ## Install 0.0.103
 
-The [stable release](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.103) remains available. Download [the 0.0.103 archive](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.103/deepseek-harness-acp-0.0.103.tgz) and verify its SHA-256 digest against the release notes. Then run the following command from the download folder.
+After [verifying the stable archive](#verify-the-download), run this command from the download folder. Use `npm.cmd` in PowerShell if needed.
 
 ```sh
 npm install -g @deepseek-ai/dsh@0.3.0-rc.4 ./deepseek-harness-acp-0.0.103.tgz

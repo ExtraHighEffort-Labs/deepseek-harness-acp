@@ -2,7 +2,7 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
-## [0.0.104] - Beta candidate
+## [0.0.104](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104) - Beta · 2026-12-24
 
 These features require ACP v2. Your client determines which controls appear.
 
@@ -18,9 +18,9 @@ These features require ACP v2. Your client determines which controls appear.
 - Receive a notice when Harness retries a model step after a connection failure. An interrupted turn reports unconfirmed steering.
 - Failed manual compaction reports an error to the client. An eligible account summary can retry once before committing the change.
 
-## [0.0.103] - Beta candidate
+## [0.0.103](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.103) - Stable · 2026-12-23
 
-Keep a backup of your Harness home before testing the beta with existing conversations. See [session backup and repair](docs/sessions.md#back-up-and-repair-the-index) for the scope of an index snapshot.
+Back up your Harness home before upgrading with existing conversations. See [session backup and repair](docs/sessions.md#back-up-and-repair-the-index) for the scope of an index snapshot.
 
 ### Added
 

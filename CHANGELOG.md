@@ -2,7 +2,7 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
-## [0.0.104](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104) - Beta · 2026-12-24
+## [0.0.104](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104) - Stable · 2026-12-24
 
 These features require ACP v2. Your client determines which controls appear.
 

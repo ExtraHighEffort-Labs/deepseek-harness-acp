@@ -139,7 +139,7 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 
 ## Interactive work in ACP v2
 
-These controls are new in the [0.0.104 beta](setup.md#try-00104-alongside-stable). Your ACP v2 client determines which controls appear. When branching after a correction, select the last steering message in the turn to include the complete exchange. See the [known limitations](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104#known-limitations).
+These controls are available in [0.0.104](setup.md#install-00104) and later. Your ACP v2 client determines which controls appear. When branching after a correction, select the last steering message in the turn to include the complete exchange. See the [known limitations](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104#known-limitations).
 
 Send a command as one plain text block. Commands run in submission order. Their replies are transient and stay out of the model conversation. Client command menus vary.
 

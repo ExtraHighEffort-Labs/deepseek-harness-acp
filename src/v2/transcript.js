@@ -104,8 +104,9 @@ export class Transcript {
     return current;
   }
 
-  usage({ used, size }) {
+  usage({ used, size, turnUsage }) {
     const update = { sessionUpdate: 'usage_update', used, size };
+    if (turnUsage && Object.keys(turnUsage).length) update._meta = { 'deepseek-harness-acp/turnUsage': turnUsage };
     this.#rows.delete('usage'); // Replay the latest reading beside the message it came from.
     this.#rows.set('usage', update);
     this.#emit(update);
@@ -238,6 +239,7 @@ export class Transcript {
     const failed = call.detail?.partial || call.detail?.failed || status === 'failed';
     const stopped = this.#stopped(call) || (failed && cancelled);
     this.#end(call, { status: stopped ? 'cancelled' : failed ? 'failed' : status, rawOutput });
+    return call.tool;
   }
 
   // `saved` is only on a replayed call whose command was stopped or ran in the background.
@@ -291,8 +293,7 @@ export class Transcript {
         break;
       }
       case 'tool/result':
-        this.#result(data.message, cancelled && !rejected(data));
-        break;
+        return this.#result(data.message, cancelled && !rejected(data));
       case 'team/mode':
         this.showTeam(data.enabled);
         break;

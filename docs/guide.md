@@ -83,7 +83,7 @@ Verified against T3 Code Nightly builds `0.1.17-nightly.20261214.6214` and `0.1.
   - Saved attachment paths inside prompt text (any other file type or WAV above T3's limit reaches the model as a file path).
 - **Available to other ACP v2 clients (not sent by those T3 builds):**
   - `session/set_title`, `tool_call/cancel`, `terminal/cancel`, `auth/status`, and `systemPrompt`.
-- **Slash commands:** The adapter exposes no ACP slash commands and returns an empty command list so T3's provider probe finishes immediately.
+- **Slash commands** are available in normal v2 sessions. The T3 provider probe still gets an immediate empty list.
 - **Permission dialogs in T3:** T3 auto-grants read/search requests once; switch T3 to **Supervised** to review file edits and shell commands manually. For sandbox escalations, the adapter emits a separate notice with the requested scope and reason before the approval dialog. Full-access turns also include a warning notice.
 - **Minor UI quirks:** A single file can appear under both its relative and absolute paths; multi-select forms may display **Other** as a separate question; if a prior session is locked by another process or deleted, T3 may open a fresh session for the thread.
 
@@ -136,6 +136,31 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 - System prompt text is excluded from ACP replay and the adapter's SQLite index (Harness retains it in its own session log).
 
 ---
+
+## Interactive work in ACP v2
+
+Send a command as one plain text block. Commands run in submission order. Their replies are transient and stay out of the model conversation. Client command menus vary.
+
+| Command | Effect |
+| --- | --- |
+| `/status` | Show the model, mode, reasoning and permission preset. |
+| `/model` | Refresh the active provider’s DeepSeek catalog. Flash and Pro remain available as built-in choices. |
+| `/model deepseek-v4-pro` | Select a model by ID using the session setting. The billing provider stays fixed. |
+| `/plan` or `/plan default` | Enter or leave planning with the same permission preset. |
+| `/skills` | List names of user-invocable Harness skills. |
+| `/compact` | Ask Harness to compact history. This can consume model tokens. |
+
+**Steering.** Clients can send `_session/steering` with `sessionId` and a `prompt` containing one text block up to 64 KiB. A `queued` receipt includes the message ID. Match that ID to a user message or inspect `_meta["deepseek-harness-acp/steering"]` on the final idle update. Each entry reports `inserted`, `not_inserted`, or `unknown` when the worker ended without confirmation. Even after insertion, check the stop reason to see whether the turn finished. Cancellation can discard pending steering. If the outcome is `promptRequired`, submit a regular prompt. Ordinary overlapping prompts remain queued.
+
+**Recovery.** Harness uses the active provider’s retry policy for failed model steps. A transport retry emits a notice. The idle update reports the number of retries started in `_meta["deepseek-harness-acp/retries"]` when present, and a final transport failure code in `_meta["deepseek-harness-acp/transport"]`. Retries may consume additional requests.
+
+**Manual compaction.** Read `_meta["deepseek-harness-acp/compact"]` on the idle update for the outcome, item count on success, and whether a summary retry was requested. A failed summary reports `stopReason: "error"` and cancellation reports `cancelled`. An empty history is a successful no-op. With the normal account retry policy, one eligible timeout or transport failure can retry the summary before it is committed.
+
+**Required reads.** For a task that depends on reading a specific file, ask the agent to read it and set `_meta["deepseek-harness-acp/requiredRead"]` on `session/prompt` to the workspace-relative file name. This checks the matching native `read` tool result in this turn. It grants no permission and performs no extra read. Inspect `_meta["deepseek-harness-acp/readCompleted"]` at idle. An otherwise successful answer without that read ends in error. A successful read alone cannot guarantee the model interpreted the file correctly.
+
+**Branching.** Call `session/fork` on an open idle session with its `sessionId`. Supply an optional `messageId` from a user message to include the dialogue through that completed exchange. Resume the returned ID with `session/resume` in the original workspace. The copy uses the [session transfer rules](sessions.md), starts with fresh settings and shares the existing files. This does not roll back edits or create a Git worktree.
+
+**Turn tokens.** Inspect `usage_update._meta["deepseek-harness-acp/turnUsage"]` for running turn totals. Harness reports uncached `inputTokens`, `outputTokens`, and when available `totalTokens`, `cacheReadTokens`, `cacheWriteTokens` and `reasoningTokens`. Each update replaces the preceding reading. Missing measurements stay absent. The counts cover the reporting agent only.
 
 ## Session Titles & Deletion
 

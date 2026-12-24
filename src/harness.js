@@ -237,7 +237,25 @@ export class Harness {
   interruptTeammate(id, runId) { return this.#control('interruptTeammate', { id, runId }); }
   title(title, titledAt) { return this.#control('title', { title, titledAt }); }
   stopJob(jobId, reason) { return this.#control('stopJob', { jobId, reason }); }
-  // What the provider's own model list says the model takes.
+  async command(name, signal) {
+    this.#checkRoute();
+    const cancel = () => { void this.#control('cancelCommand').catch(() => {}); };
+    signal.throwIfAborted();
+    signal.addEventListener('abort', cancel, { once: true });
+    try { return await this.#control(name); }
+    finally { signal.removeEventListener('abort', cancel); }
+  }
+
+  async models() {
+    this.#checkRoute();
+    return this.#control('models');
+  }
+  steer(text, messageId) {
+    this.#checkRoute();
+    if (!this.#active || this.#active.signal.aborted) return { outcome: 'promptRequired', reason: 'noRunningTurn' };
+    this.#active.steered = true;
+    return this.#control('steer', { text, messageId });
+  }
   inputModalities(model) { return this.#control('inputModalities', { model }); }
 
   async #control(action, params) {
@@ -246,7 +264,8 @@ export class Harness {
     const control = Promise.withResolvers();
     const entry = Object.assign(control, { action, summary: undefined });
     this.#controls.set(key, entry);
-    const guard = setTimeout(() => control.reject(Object.assign(new Error('Worker timed out'), { timeout: true })), 30_000);
+    const guard = setTimeout(() => control.reject(Object.assign(new Error('Worker timed out'), { timeout: true })),
+      action === 'compact' ? 120_000 : 30_000);
     try {
       this.#child.send({ type: 'control', key, action, sessionId: this.#sessionId, ...params },
         error => { if (error) control.reject(error); });
@@ -308,7 +327,8 @@ export class Harness {
       await this.#rpc.request('session/wait', { sessionId });
       // A failed pre-step hook can return the unconsumed message to Harness's
       // durable inbox. Remove it before rejecting this request or starting another.
-      if (!turn.inserted) await this.#control('discardUninserted', { messageId: receipt.messageId });
+      if (turn.steered) await this.#control('discardUninserted');
+      else if (!turn.inserted) await this.#control('discardUninserted', { messageId: receipt.messageId });
     } finally {
       turn.signal.removeEventListener('abort', cancel);
       this.#submitted = false;

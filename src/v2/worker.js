@@ -109,7 +109,7 @@ function readings(scope, session, pluginRecordOf) {
   function append(events) {
     const meter = reported && saved && saved.seq === seq && Number.isSafeInteger(saved.used) && saved.used >= 0 &&
       (saved.size === null || (Number.isSafeInteger(saved.size) && saved.size > 0))
-      ? { used: saved.used, size: saved.size } : usage(scope, session, reported);
+      ? { used: saved.used, size: saved.size, turnUsage: addUsage(undefined, saved.turnUsage) } : usage(scope, session, reported);
     if (meter) events.push({ type: 'acp/usage', data: meter });
     if (stopReason) events.push({ type: 'acp/outcome', data: { stopReason } });
   }
@@ -142,14 +142,32 @@ async function overview(scope, session, pluginRecordOf, pending) {
   return { count, events, inserted };
 }
 
+// Each native assistant message describes one step. Never turn absent
+// counters into zero or retain a partial sum as a complete turn total.
+export function addUsage(previous, step) {
+  const totals = {};
+  for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+    const value = step?.[key];
+    if (!Number.isSafeInteger(value) || value < 0) continue;
+    const sum = (previous ? previous[key] : 0) + value;
+    if (Number.isSafeInteger(sum)) totals[key] = sum;
+  }
+  return totals;
+}
+
 export function supplement(scope, events, provider, { appendPluginRecord, pluginRecordOf }, sandbox) {
+  const meters = new WeakMap();
   scope.on('session/event', (session, { type, data, surfaceOp, seq }) => {
+    if (type === 'turn/start') meters.delete(session);
     if (type !== 'assistant/message' || surfaceOp !== 'append') return;
+    const totals = addUsage(meters.get(session), data.usage);
+    meters.set(session, totals);
     const update = usage(scope, session, data.usage);
     if (!update) return;
+    update.turnUsage = totals;
     events.notify('acp/usage', { sessionId: session.id, ...update });
     // Harness forbids appending inside a session/event callback. Save only
-    // the two public counts and the native message position after publication.
+    // the public token counts and the native message position after publication.
     queueMicrotask(() => {
       try { appendPluginRecord(session, usageRecord, { seq, ...update }); }
       catch { /* Replay can still use the native usage. */ }
@@ -220,6 +238,19 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
     if (mode !== undefined) plan.set(agent, mode === 'plan');
   }
 
+  let compact;
+  // Manual summaries bypass the ordinary agent/request-error retry loop.
+  // Recover only within the original summary transaction, while Harness
+  // still validates the selected span. Never rerun a committed compaction.
+  scope.on('compaction/summary-error', ({ session, error, signal }, next) => {
+    if (!compact || compact.session !== session || compact.retried || signal?.aborted ||
+        provider !== 'deepseek-account' || !['TRANSPORT', 'TIMEOUT'].includes(error?.code)) return next();
+    const policy = scope.get('llm').providerRetryPolicy(provider);
+    if (policy?.mode !== 'normal' || !policy.maxRetries || !policy.retryableCodes.includes(error.code)) return next();
+    compact.retried = true;
+    return true;
+  });
+
   async function control({ action, sessionId, ...message }) {
     const agent = scope.agents.get(sessionId);
     if (!agent) throw new Error('Inactive session');
@@ -260,6 +291,39 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
         if (mode === 'danger-full-access') state.full = true;
         if (message.selection !== undefined) team.limitChildren();
         return state;
+      }
+      case 'skills': {
+        const skills = await scope.get('skills')?.list({ scope: agent, cwd: process.cwd() }) ?? [];
+        return skills.filter(s => s.invocation?.userInvocable && /^[a-z0-9-]{1,100}$/i.test(s.name))
+          .slice(0, 250).map(s => s.name).join(', ') || 'No user-invocable skills found.';
+      }
+      case 'cancelCommand':
+        compact?.controller.abort();
+        return {};
+      case 'compact': {
+        if (agent.status !== 'idle' || compact) throw new Error('Busy');
+        compact = { controller: new AbortController(), session: agent.session, retried: false };
+        try {
+          const result = await scope.get('compaction').compactNow(agent, compact.controller.signal);
+          return { outcome: result ? 'compacted' : 'empty', items: result?.shadowedSeqs.length ?? 0,
+            retried: compact.retried };
+        } catch (error) {
+          const known = ['summary', 'busy', 'changed', 'commit', 'persistence', 'cancelled'];
+          const outcome = compact.controller.signal.aborted ? 'cancelled' :
+            error.name === 'ManualCompactionError' && known.includes(error.code) ? error.code : 'failed';
+          return { outcome, retried: compact.retried };
+        } finally { compact = undefined; }
+      }
+      case 'models': {
+        const models = await scope.get('llm').listModels(provider);
+        return [...new Set(models.map(m => m.id).filter(id =>
+          typeof id === 'string' && /^deepseek-[a-z0-9._-]{1,96}$/i.test(id)))].slice(0, 100);
+      }
+      case 'steer': {
+        if (agent.status !== 'running') return { outcome: 'promptRequired', reason: 'noRunningTurn' };
+        const id = message.messageId;
+        agent.steer({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: message.text }] });
+        return { outcome: 'queued', messageId: id };
       }
       case 'inputModalities': {
         // The provider's own answer. An account can take fewer kinds than the built-in list.

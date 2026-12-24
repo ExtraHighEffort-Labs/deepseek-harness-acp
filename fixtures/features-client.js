@@ -88,7 +88,7 @@ function connection(client) {
 
   function session(sessionId) {
     const own = (method, params) => call(method, { sessionId, ...params });
-    const submit = (prompt, idempotencyKey) => request('session/prompt', { sessionId, idempotencyKey,
+    const submit = (prompt, idempotencyKey, _meta) => request('session/prompt', { sessionId, idempotencyKey, _meta,
       prompt: typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt });
     return {
       sessionId, submit, call: own,
@@ -104,8 +104,8 @@ function connection(client) {
 
       // Runs one prompt to idle. A refused prompt fails at once, because no
       // idle update has to follow it.
-      async turn(prompt, { key, permission, stopReason = 'end_turn' } = {}) {
-        const id = submit(prompt, key);
+      async turn(prompt, { key, permission, _meta, stopReason = 'end_turn' } = {}) {
+        const id = submit(prompt, key, _meta);
         const asked = [];
         let reply, state;
         const frames = await collect(frame => {

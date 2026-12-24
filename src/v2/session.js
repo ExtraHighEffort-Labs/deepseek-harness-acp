@@ -1,8 +1,11 @@
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { sessionStorage } from '../session-files.js';
 import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { Harness } from '../harness.js';
 import { log } from '../log.js';
-import { bindServers, configOptions, defaults, select } from './config.js';
+import { bindServers, commands, configOptions, defaults, select } from './config.js';
 import { contentLayout, hasImages, materializeContent, prepareContent, refusedImage, requireVision } from './content.js';
 import { formsSupported } from './questions.js';
 import { SessionResources } from './resources.js';
@@ -18,7 +21,21 @@ import { V2Turn } from './turn.js';
 const maxPromptBytes = 32 * 1024 * 1024 - 64 * 1024;
 const noSetup = Object.freeze({ servers: [], additionalDirectories: [], systemPrompt: undefined });
 
+function requiredRead(meta, cwd) {
+  const file = meta?.['deepseek-harness-acp/requiredRead'];
+  if (file === undefined) return;
+  if (typeof file === 'string' && file.trim() && file.length <= 4096 && !file.includes('\0') &&
+      !isAbsolute(file) && !/^[a-z]:/i.test(file)) {
+    const path = resolve(cwd, file);
+    const rel = relative(cwd, path);
+    if (rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)) return path;
+  }
+  throw RequestError.invalidParams(undefined, 'A required read needs a workspace-relative file path.');
+}
+
 export class Session {
+  #commandController;
+  #models = [];
   #manifest;
   #index;
   #resources;
@@ -85,7 +102,7 @@ export class Session {
     const { sessionId, cwd, updatedAt, title, additionalDirectories } = this;
     return { sessionId, cwd, updatedAt, title, additionalDirectories };
   }
-  options() { return { configOptions: configOptions(this.config, this.#permissions?.available) }; }
+  options() { return { configOptions: configOptions(this.config, this.#permissions?.available, this.#models) }; }
   drain() { return this.#writes; }
 
   // Read current state on each attempt, so a delayed write cannot overwrite
@@ -142,6 +159,10 @@ export class Session {
   state(state, fields) {
     this.#status = { sessionUpdate: 'state_update', state, background: this.transcript.background(), ...fields };
     this.#send(this.#status);
+  }
+
+  notice(title, description) {
+    this.#send({ sessionUpdate: 'notice', severity: 'warning', title, description });
   }
 
   cancelTeammate(id) {
@@ -209,6 +230,7 @@ export class Session {
     // A native session can also have been changed in dsh web. Never turn a
     // cached value from the ACP index into a fresh grant on worker startup.
     const before = this.options();
+    this.#models = await worker.models().catch(() => []);
     const permissions = this.#permissions = await worker.permissions();
     if (!permissions.isDefault || this.config.permissions !== 'default') {
       this.config.permissions = permissions.current;
@@ -477,6 +499,7 @@ export class Session {
       await this.#change(async () => {
         // Validate an older page before replacing this client's setup. A bad
         // cursor must not revoke its extra folders or start new MCP servers.
+        const previous = this.options().configOptions;
         let part;
         if (page?.before) {
           if (!this.started) throw RequestError.invalidParams(undefined, 'Invalid history cursor.');
@@ -509,13 +532,19 @@ export class Session {
           // A null title would clear the name that a client shows.
           { sessionUpdate: 'session_info_update', ...(this.title && { title: this.title }), updatedAt: this.updatedAt },
         ]);
+        // Resume already carries the discovered catalog. Avoid appending a
+        // duplicate update after the replay's terminal state and session info.
+        const nonModel = options => options.filter(option => option.configId !== 'model');
+        if (isDeepStrictEqual(nonModel(previous), nonModel(this.options().configOptions))) {
+          this.#settingsChanged = false;
+        }
         this.#announce();
       }, signal);
     } finally {
       release.resolve([]);
     }
     await written;
-    return { ...this.options(), availableCommands: [], ...(pageInfo && { _meta: { [historyKey]: pageInfo } }) };
+    return { ...this.options(), availableCommands: commands, ...(pageInfo && { _meta: { [historyKey]: pageInfo } }) };
   }
 
   // Starts the worker now. Use it when only Harness can check the setup.
@@ -525,7 +554,7 @@ export class Session {
     // Write the update before the response. Outside the change, because a resume
     // that came later holds the updates until it is done.
     const settings = await this.#change(async () => {
-      select(this.config, params);
+      select(this.config, params, this.#models);
       const { configId, value } = params;
       const prior = this.config[configId];
       if (this.config[configId] === value) {
@@ -646,9 +675,134 @@ export class Session {
     this.#send({ sessionUpdate: 'config_option_update', ...this.options() });
   }
 
-  prompt({ prompt, idempotencyKey: key }, signal) {
+  async steer(prompt) {
+    const text = prompt?.[0]?.text;
+    if (!Array.isArray(prompt) || prompt.length !== 1 || prompt[0]?.type !== 'text' ||
+        typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 65536) {
+      throw RequestError.invalidParams(undefined, 'Steering requires one nonempty text block up to 64 KiB.');
+    }
+    if (!this.#harness || !this.#active?.item.inserted || this.#active.turn.signal.aborted || this.#closing) {
+      return { outcome: 'promptRequired', reason: 'noRunningTurn' };
+    }
+    const turn = this.#active.turn;
+    const messageId = 'steer-' + randomUUID();
+    turn.queueSteering(messageId);
+    try {
+      const receipt = await this.#harness.steer(text, messageId);
+      if (receipt.outcome === 'promptRequired') turn.withdrawSteering(messageId);
+      return receipt;
+    } catch (error) {
+      if (error instanceof RequestError) turn.withdrawSteering(messageId);
+      throw error;
+    }
+  }
+
+  branch(messageId, signal) {
+    return this.#change(async () => {
+      if (this.#active || this.#commandController || !this.started || this.#queue.length) {
+        throw RequestError.invalidRequest(undefined, 'Fork a saved session after its turn finishes.');
+      }
+      const result = await sessionStorage(this.#manifest, { branch: true, sessionId: this.sessionId,
+        cwd: this.cwd, messageId });
+      if (result.invalid) throw RequestError.invalidParams(undefined, 'Unknown or incomplete turn.');
+      return result;
+    }, signal);
+  }
+
+  async #command(item) {
+    const { key, command: [, command, value] } = item;
+    const controller = this.#commandController = item.controller = new AbortController();
+    const { signal } = controller;
+    let reserved = false;
+    try {
+      if (key != null) {
+        if (!this.#recorded) await this.#save(true);
+        await retryIndex(() => this.#index().reserve(this.sessionId, key, []), signal);
+        reserved = true;
+      }
+      const messageId = await this.#execute(command, value, signal);
+      if (reserved) {
+        await retryIndex(() => this.#index().remember(this.sessionId, key, messageId, []));
+        this.#pending.delete(key);
+      }
+      item.inserted = true;
+      item.resolve({ messageId });
+    } catch (error) {
+      // Never run a potentially billable compaction again after an uncertain outcome.
+      if (reserved && command !== 'compact') {
+        await retryIndex(() => this.#index().withdraw(this.sessionId, key)).catch(e => this.#warnStorage(e));
+      }
+      this.#reject(item, signal.aborted ? RequestError.requestCancelled() : error);
+    } finally {
+      this.#commandController = undefined;
+    }
+  }
+
+  async #execute(command, value, signal) {
+    let output, compact;
+    if (command === 'skills' || command === 'compact') {
+      output = await this.#change(async () => {
+        try {
+          await this.#ready(this.#setup, false, signal);
+          if (command === 'compact' && !this.started) return { outcome: 'empty', items: 0, retried: false };
+          return await this.#harness.command(command, signal);
+        } catch (error) {
+          if (signal.aborted) throw RequestError.requestCancelled();
+          if (error.timeout) await this.#retire();
+          throw error;
+        }
+      }, signal);
+    }
+    if (command === 'compact') {
+      compact = output;
+      output = ({
+        compacted: 'Compacted ' + compact.items + ' history items.',
+        empty: 'No compactable history yet.',
+        summary: 'Harness could not produce a useful summary.',
+        busy: 'Compaction needs an idle session.',
+        cancelled: 'Compaction cancelled.',
+      })[compact.outcome] ?? 'Compaction did not finish. Check history before trying again.';
+    }
+    if (command === 'model') {
+      await this.#change(async () => {
+        await this.#ready(this.#setup, false, signal);
+        this.#models = await this.#harness.models().catch(() => this.#models);
+        this.#alive(signal);
+        this.#settingsChanged = true;
+        this.#announce();
+      }, signal);
+    }
+    if (value || command === 'plan') {
+      await this.configure({ configId: command === 'model' ? 'model' : 'mode', type: 'id',
+        value: command === 'model' ? value : value ?? 'plan' }, signal);
+    }
+    const { model, mode, thought_level, permissions } = this.config;
+    const messageId = randomUUID();
+    this.state('running');
+    this.#send({ sessionUpdate: 'user_message', messageId,
+      content: [{ type: 'text', text: '/' + command + (value ? ' ' + value : '') }] });
+    const text = output ?? (command === 'model'
+      ? model + ' · ' + this.options().configOptions.find(o => o.configId === 'model').options.map(o => o.value).join(', ')
+      : [model, mode, thought_level, permissions].join(' · '));
+    this.#send({ sessionUpdate: 'agent_message_chunk', messageId: randomUUID(), content: { type: 'text', text } });
+    const status = { stopReason: 'end_turn' };
+    if (compact) {
+      status._meta = { 'deepseek-harness-acp/compact': compact };
+      if (compact.outcome === 'cancelled') status.stopReason = 'cancelled';
+      else if (!['compacted', 'empty'].includes(compact.outcome)) {
+        status.stopReason = 'error';
+        status.error = { code: -32603, message: output };
+      }
+    }
+    this.state('idle', status);
+    return messageId;
+  }
+
+  prompt({ prompt, idempotencyKey: key, _meta }, signal) {
     if (signal.aborted) throw RequestError.requestCancelled();
     this.#alive();
+    const match = prompt.length === 1 && prompt[0].type === 'text' &&
+      /^\/(status|model|plan|compact|skills)(?:[ \t]+(\S+))?$/.exec(prompt[0].text.trim());
     let item;
     if (key != null) {
       item = this.#pending.get(key);
@@ -670,7 +824,10 @@ export class Session {
       if (queuedBytes) this.#resources.reserve(this.#queue.length, queuedBytes);
       try {
         const config = this.#changing ? { ...this.config, inputModalities: ['text', 'image'] } : this.config;
-        item = { content: prepareContent(prompt, config), prompt, key, queuedBytes,
+        if (match && !['model', 'plan'].includes(match[1]) && match[2]) throw RequestError.invalidParams();
+        const read = requiredRead(_meta, this.cwd);
+        if (match && read) throw RequestError.invalidParams(undefined, 'A slash command cannot require a file read.');
+        item = { command: match, requiredRead: read, content: prepareContent(prompt, config), prompt, key, queuedBytes,
           ...Promise.withResolvers(), inserted: false };
       } catch (error) {
         this.#resources.release(queuedBytes);
@@ -683,7 +840,8 @@ export class Session {
     }
     const withdraw = () => {
       if (item.inserted) return;
-      if (this.#active?.item === item) this.#active.turn.cancel();
+      if (item.controller) item.controller.abort();
+      else if (this.#active?.item === item) this.#active.turn.cancel();
       else {
         const at = this.#queue.indexOf(item);
         if (at >= 0) this.#reject(this.#dequeue(at), RequestError.requestCancelled());
@@ -784,6 +942,7 @@ export class Session {
   }
 
   async #run(item) {
+    if (item.command) return this.#command(item);
     const turn = new V2Turn(this, item);
     const { signal } = turn;
     this.#active = { turn, item };
@@ -858,6 +1017,7 @@ export class Session {
   }
 
   cancel() {
+    this.#commandController?.abort();
     for (const item of this.#queue.splice(0)) {
       this.#resources.release(item.queuedBytes);
       this.#reject(item, RequestError.requestCancelled());

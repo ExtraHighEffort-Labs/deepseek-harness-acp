@@ -2,9 +2,25 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
-## [0.0.103] - 2026-12-23
+## [0.0.104] - Beta candidate
 
-Keep a backup of your Harness home before upgrading an existing installation. See [session backup and repair](docs/sessions.md#back-up-and-repair-the-index) for the scope of an index snapshot.
+These features require ACP v2. Your client determines which controls appear.
+
+### Added
+
+- Send a correction while a turn runs. A queued receipt gives you a message ID. The final update tells you whether the correction entered the conversation.
+- Use `/status`, `/model`, `/plan`, `/skills` and `/compact` in a session. Refresh the model list without changing your provider.
+- Fork a conversation through a completed exchange. The copy shares the workspace files and starts with fresh settings and permissions.
+- Inspect per-turn token counts, including cache reads and writes when available. Check a required file read against the tool result for that turn.
+
+### Fixed
+
+- Receive a notice when Harness retries a model step after a connection failure. An interrupted turn reports unconfirmed steering.
+- Failed manual compaction reports an error to the client. An eligible account summary can retry once before committing the change.
+
+## [0.0.103] - Beta candidate
+
+Keep a backup of your Harness home before testing the beta with existing conversations. See [session backup and repair](docs/sessions.md#back-up-and-repair-the-index) for the scope of an index snapshot.
 
 ### Added
 

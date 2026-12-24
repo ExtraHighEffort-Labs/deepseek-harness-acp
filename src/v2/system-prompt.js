@@ -39,6 +39,14 @@ export function installSystemPrompt(scope) {
         if (section.order < policies && (section.name !== persona.name || section.text === persona.text)) section.text = '';
       }
     }
+    // Extend only the stock persona. An override or a custom persona keeps
+    // its own wording, including when an existing session switches modes.
+    if (!override) {
+      const stock = assembly.sections.find(s => s.name === persona.name && s.text === persona.text);
+      if (stock) stock.text += ' When a task explicitly requires a tool, use it and check its result before answering. ' +
+        'If it fails or is unavailable, say so. Never guess file contents. ' +
+        'Check the answer against the requested output format before sending it.';
+    }
     assembly.sections.push({
       name: 'acp:system-prompt',
       // An appended prompt still leaves the last word to the user's own suffix.

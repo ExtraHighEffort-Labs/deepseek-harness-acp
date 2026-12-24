@@ -8,7 +8,7 @@ export const inject = ['llm'];
 export const answer = 'Billed to the account';
 
 export async function apply(ctx) {
-  const { LlmAdapter } = await fromHarness(installation(), 'dsh-llm');
+  const { LlmAdapter, LlmError } = await fromHarness(installation(), 'dsh-llm');
 
   class AccountModel extends LlmAdapter {
     async resolveModel(provider, model) {
@@ -17,7 +17,17 @@ export async function apply(ctx) {
         inputModalities: ['text'], reasoning: { efforts, defaultEffort: 'high' } };
     }
 
-    async *stream() {
+    #attempts = 0;
+    async *stream({ purpose, messages }) {
+      if (purpose === 'compaction') {
+        const marker = messages.flatMap(m => m.content).find(b => b.text?.startsWith('test-summary-'))?.text;
+        if (marker && this.#attempts++ < 2) {
+          if (marker.startsWith('test-summary-auth')) throw new LlmError('private-test-detail', 'AUTH');
+          if (this.#attempts === 1 || marker.startsWith('test-summary-down')) {
+            throw new LlmError('private-test-detail', 'TRANSPORT');
+          }
+        }
+      }
       yield { type: 'text-delta', index: 0, text: answer };
       yield { type: 'finish', reason: { kind: 'stop' } };
     }

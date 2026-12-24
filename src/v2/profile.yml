@@ -1,3 +1,10 @@
 # The installed SDK's plan controller and review tool are enabled only in v2.
 - id: plan-mode
   disabled: false
+# Only /compact may request a summary. Keep automatic pressure compaction
+# off. The worker handles a transient summary transport failure separately.
+- id: compaction-basic
+  disabled: false
+  config:
+    auto: false
+    compactionRetries: 0

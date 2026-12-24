@@ -80,7 +80,7 @@ test('the official preview client parses the v2 command capabilities and typed c
     assert.equal(init.protocolVersion, 2);
     assert.deepEqual(init.capabilities.session.mcp, { stdio: {}, http: {} });
     const session = await agent.request('session/new', { cwd, mcpServers: [] });
-    assert.deepEqual(session.availableCommands, []);
+    assert.deepEqual(session.availableCommands.map(c => c.name), ['status', 'model', 'skills', 'compact', 'plan']);
     assert.deepEqual(session.configOptions.map(option => [option.configId, option.type]), [
       ['model', 'select'], ['mode', 'select'], ['thought_level', 'select'],
       ['permissions', 'select'], ['teamwork', 'boolean'],

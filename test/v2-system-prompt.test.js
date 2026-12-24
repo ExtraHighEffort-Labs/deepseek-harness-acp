@@ -14,7 +14,10 @@ const paragraphs = (...texts) => texts.join('\n\n');
 // General instructions of the pinned Harness version, then its own notice for a
 // section that went away. A new version may need new text here.
 const identity = 'You are an AI agent powered by DeepSeek Harness.';
-const persona = 'You are a coding agent powered by the deepseek-flash model.';
+const persona = 'You are a coding agent powered by the deepseek-flash model. ' +
+  'When a task explicitly requires a tool, use it and check its result before answering. ' +
+  'If it fails or is unavailable, say so. Never guess file contents. ' +
+  'Check the answer against the requested output format before sending it.';
 const dropped = name => 'The earlier instructions from ' + name + ' no longer apply.';
 const withdrawn = 'The client application\'s earlier instructions no longer apply.';
 

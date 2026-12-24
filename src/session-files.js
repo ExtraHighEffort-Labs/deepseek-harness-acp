@@ -26,6 +26,10 @@ export async function sessionCommand([flag, a, b, c, ...extra]) {
     request = { sessionId: a, page: pageRequest(a, { limit: b == null ? 20 : Number(b), cursor: c }) };
   } else throw usage;
 
+  return sessionStorage(manifest, request);
+}
+
+export async function sessionStorage(manifest, request) {
   // Isolate the native storage services and their output. No prompt, tool
   // invocation or permission setting is dispatched by this command.
   const child = fork(new URL('./session-file-worker.js', import.meta.url), [manifest], {

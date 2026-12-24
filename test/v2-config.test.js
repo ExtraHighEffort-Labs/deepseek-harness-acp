@@ -75,7 +75,7 @@ test('v2 validates session scope, MCP transports, config tags, prompts and repla
   }
   await rejects('tool_call/cancel', { sessionId, toolCallId: 'unknown' });
   await rejects('tool_call/cancel', { sessionId: 'missing', toolCallId: 'unknown' }, -32002);
-  await rejects('session/fork', { sessionId, cwd }, -32601);
+  await rejects('session/fork', { sessionId, cwd }, -32600);
   await rejects('session/archive', { sessionId }, -32601);
   await rejects('session/set_mode', { sessionId, modeId: 'plan' }, -32601);
   await rejects('terminal/create', { sessionId }, -32601);

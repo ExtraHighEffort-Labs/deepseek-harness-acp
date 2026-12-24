@@ -36,6 +36,8 @@ On Windows x64, use `npm.cmd` if PowerShell blocks npm’s script shim. If your 
 .\node_modules\node-win-x64\bin\node.exe scripts/offline-tests.js --test-concurrency=3
 ```
 
+Run `npm test -- scripts/interactive-stress.js` for the optional 1,000-request offline ACP v2 workload. The workload counts protocol requests and uses a scripted provider.
+
 [Audio tests](docs/audio.md#for-developers) skip checks when their dependencies are unavailable. To exercise Whisper, install the local tools and set `DSH_ACP_WHISPER_MODEL` to your model file.
 
 ## Version numbers and release branches

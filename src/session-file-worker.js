@@ -44,7 +44,7 @@ async function load(file) {
   } finally { await stream.close(); }
 }
 
-async function exportTurns(ctx, index, records, { sessionId, file, page }) {
+async function exportTurns(ctx, index, records, { sessionId, file, page, branch, messageId }) {
   const { started, title } = index.archiveInfo(sessionId);
   const pages = [];
   const data = started && await ctx.get('sessionData').open(sessionId, { mode: 'read' });
@@ -71,7 +71,7 @@ async function exportTurns(ctx, index, records, { sessionId, file, page }) {
           throw Object.assign(new Error(), { code: 'IMAGE_UNAVAILABLE' });
         }
         const content = restoreContent(blocks, links.get(id));
-        turn = { prompt: applyLinks(content, metadata.get(id)), answer: '' };
+        turn = { ...(branch && { id }), prompt: applyLinks(content, metadata.get(id)), answer: '' };
         turns.push(turn);
       } else if (turn && event.type === 'assistant/message') {
         const text = event.data.message.content.filter(block => block.type === 'text').map(b => b.text).join('');
@@ -90,6 +90,11 @@ async function exportTurns(ctx, index, records, { sessionId, file, page }) {
   }
   if (page) return { sessionId, title, turns: [], count: 0 };
   const turns = pages.reverse().flat();
+  if (branch) {
+    const end = messageId == null ? turns.length - 1 : turns.findIndex(t => t.id === messageId);
+    if (end < 0 || !turns[end].stopReason) return { invalid: true };
+    return { title, turns: turns.slice(0, end + 1) };
+  }
   await save(file, { format, title, turns });
   return { sessionId, file, count: turns.length };
 }
@@ -106,9 +111,9 @@ function validateBlock(block) {
 
 // Rebuild an inert, validated seed just as Harness does for imported chats.
 // Fresh IDs prevent collisions, including when the same file is imported twice.
-async function importTurns(ctx, index, records, { file, cwd }) {
+async function importTurns(ctx, index, records, { file, cwd, dialogue }) {
   const { SESSION_FORMAT_VERSION } = await fromHarness(manifest, 'dsh-session');
-  const archive = await load(file);
+  const archive = dialogue ?? await load(file);
   const title = archive.title ? normalizeTitle(manifest, archive.title) : null;
   const events = [], layouts = [];
   const add = (type, data, fields) => events.push({ seq: events.length, time: Date.now(), type, data, ...fields });
@@ -175,6 +180,11 @@ async function run(request) {
   process.once('disconnect', () => shutdown.interrupt(0));
   const index = new SessionIndex(manifest, { readOnly: !request.cwd });
   try {
+    if (request.branch) {
+      const dialogue = await exportTurns(ctx, index, records, request);
+      if (dialogue.invalid) return dialogue;
+      return await importTurns(ctx, index, records, { cwd: request.cwd, dialogue });
+    }
     const operation = request.cwd ? importTurns : exportTurns;
     return await operation(ctx, index, records, request);
   } finally { index.close(); }

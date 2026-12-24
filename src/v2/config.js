@@ -5,6 +5,14 @@ import { MODEL } from '../harness.js';
 import { fullyQualified } from '../input.js';
 import { permissionChoices } from './permissions.js';
 
+export const commands = [
+  { type: 'command', name: 'status', description: 'Show current session settings' },
+  { type: 'command', name: 'model', description: 'Refresh models or select a model by ID' },
+  { type: 'command', name: 'skills', description: 'List user-invocable Harness skills' },
+  { type: 'command', name: 'compact', description: 'Compact session history (may use model tokens)' },
+  { type: 'command', name: 'plan', description: 'Enter plan mode or use /plan default to leave' },
+];
+
 export const defaults = Object.freeze({
   model: MODEL, mode: 'default', thought_level: 'high', permissions: 'default', teamwork: false,
 });
@@ -16,8 +24,12 @@ const fields = [
   ['permissions', 'Harness permissions', permissionChoices],
 ];
 
-export function configOptions(config, available) {
+export function configOptions(config, available, models = []) {
   const selectors = fields.flatMap(([configId, name, choices]) => {
+    if (configId === 'model') {
+      const known = new Set(choices.map(([id]) => id));
+      choices = [...choices, ...models.filter(id => !known.has(id)).map(id => [id, id])];
+    }
     const permissions = configId === 'permissions';
     // T3 uses the "mode" category for entering and leaving plan mode.
     // Keep the sandbox separate so restoring a plan cannot restore a grant.
@@ -37,12 +49,13 @@ export function configOptions(config, available) {
   }];
 }
 
-export function select(config, { type, configId, value }) {
+export function select(config, { type, configId, value }, models = []) {
   if (configId === 'teamwork' && type === 'boolean' && typeof value === 'boolean') {
     return { ...config, teamwork: value };
   }
   const field = fields.find(([id]) => id === configId);
-  if (type !== 'id' || !field?.[2].some(([id]) => id === value)) {
+  const discovered = configId === 'model' && models.includes(value);
+  if (type !== 'id' || (!discovered && !field?.[2].some(([id]) => id === value))) {
     throw RequestError.invalidParams(undefined, 'Unknown session setting or value.');
   }
   return { ...config, [configId]: value };

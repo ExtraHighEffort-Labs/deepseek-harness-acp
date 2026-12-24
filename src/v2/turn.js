@@ -15,6 +15,10 @@ export class V2Turn extends PromptTurn {
   #questions = new Map();
   #waiting = 0;
   #reason;
+  #steering = new Map();
+  #retries = 0;
+  #requiredRead;
+  #readCompleted = false;
   // For a cancelled turn, replay must know which tool results were already
   // visible when the client stopped it. The worker stores just this position.
   seen = -1;
@@ -22,7 +26,15 @@ export class V2Turn extends PromptTurn {
   constructor(session, submission) {
     super(id => session.insert(submission, id));
     this.#session = session;
+    this.#requiredRead = submission.requiredRead;
   }
+
+  queueSteering(id) {
+    if (this.#steering.size >= 64) throw RequestError.invalidRequest(undefined, 'Too many steering messages this turn.');
+    this.#steering.set(id, 'queued');
+  }
+
+  withdrawSteering(id) { this.#steering.delete(id); }
 
   event(method, params) {
     const { transcript } = this.#session;
@@ -43,8 +55,27 @@ export class V2Turn extends PromptTurn {
     const { data, type, surfaceOp } = params.event;
     switch (type) {
       case 'user/message':
-        this.userMessage(data, surfaceOp);
+        if (surfaceOp === 'append' && data.source?.kind === 'user' && this.#steering.has(data.id)) {
+          this.#steering.set(data.id, 'inserted');
+          transcript.user(data.id, data.content);
+        } else this.userMessage(data, surfaceOp);
         break;
+      case 'llm/retry':
+        if (['TRANSPORT', 'TIMEOUT'].includes(data.failure?.code)) {
+          this.#session.notice('Model connection interrupted', 'Harness is retrying the current step on the same route.');
+        }
+        break;
+      case 'llm/retry-started':
+        this.#retries++;
+        break;
+      case 'tool/result': {
+        const call = transcript.event(params.event, this.signal.aborted);
+        if (this.#requiredRead) {
+          if (call?.name === 'read' && call.status === 'completed' &&
+              call.locations?.[0]?.path === this.#requiredRead) this.#readCompleted = true;
+        }
+        break;
+      }
       case 'approval/asked':
         this.#approvals.set(data.id, { ...data, controller: new AbortController() });
         break;
@@ -158,13 +189,41 @@ export class V2Turn extends PromptTurn {
     for (const { controller } of this.#approvals.values()) controller.abort();
     for (const controller of this.#questions.values()) controller.abort();
     this.#session.transcript.finish(this.signal.aborted);
+    const status = this.#outcome(failure);
+    const meta = {};
+    if (this.#steering.size) {
+      const deliveries = Array.from(this.#steering, ([messageId, state]) => ({
+        messageId, state: state === 'queued' ? (this.#reason ? 'not_inserted' : 'unknown') : state,
+      }));
+      meta['deepseek-harness-acp/steering'] = deliveries;
+      if (deliveries.some(row => row.state !== 'inserted')) {
+        this.#session.notice('Steering not confirmed', 'Check the transcript before sending missing instructions again.');
+      } else if (status.stopReason !== 'end_turn') {
+        this.#session.notice('Steering inserted', 'The correction is in the conversation, but the turn did not finish.');
+      }
+    }
+    if (this.#requiredRead) meta['deepseek-harness-acp/readCompleted'] = this.#readCompleted;
+    if (this.#retries) meta['deepseek-harness-acp/retries'] = this.#retries;
+    const code = this.#reason?.error?.code;
+    if (['TRANSPORT', 'TIMEOUT', 'STREAM_CLOSED'].includes(code)) meta['deepseek-harness-acp/transport'] = code;
+    return Object.keys(meta).length ? { ...status, _meta: meta } : status;
+  }
+
+  #outcome(failure) {
     if (this.signal.aborted) return { stopReason: 'cancelled' };
     try {
       if (failure instanceof RequestError) throw failure;
       if (failure || !this.inserted) {
         throw new RequestError(-32603, 'Harness could not finish the turn. Check the installed runtime and model configuration.');
       }
-      return { stopReason: stop(this.#reason) };
+      const stopReason = stop(this.#reason);
+      if (stopReason === 'end_turn' && this.#requiredRead && !this.#readCompleted) {
+        throw new RequestError(-32603, 'The required file read did not complete. Treat this answer as unverified.');
+      }
+      if (stopReason === 'end_turn' && [...this.#steering.values()].includes('queued')) {
+        throw new RequestError(-32603, 'The turn ended before all steering messages were inserted.');
+      }
+      return { stopReason };
     } catch (error) {
       const { code, message } = error instanceof RequestError ? error : RequestError.internalError();
       return { stopReason: 'error', error: { code, message } };

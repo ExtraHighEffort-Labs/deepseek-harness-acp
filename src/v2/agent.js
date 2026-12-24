@@ -6,7 +6,7 @@ import { directory, fullyQualified } from '../input.js';
 import { log } from '../log.js';
 import { registerAdmin } from './admin.js';
 import { createAuth } from './auth.js';
-import { bindServers, mcpEntries } from './config.js';
+import { bindServers, commands, mcpEntries } from './config.js';
 import { contentCapabilities } from './content.js';
 import { normalizeRoots } from './roots.js';
 import { SessionResources } from './resources.js';
@@ -51,7 +51,7 @@ export function createV2() {
   }
 
   // The SDK would pass a raw error's message to the client. Keep it private.
-  const handle = (method, handler) => app.onRequest(method, async context => {
+  const handle = (method, handler, parser) => app.onRequest(method, ...(parser ? [parser] : []), async context => {
     try {
       if (parentOf(context.params?.sessionId)) {
         throw RequestError.invalidParams(undefined, 'This teammate is managed through its parent session.');
@@ -76,6 +76,7 @@ export function createV2() {
     providerProbe = params.info?.name === 't3-code-provider-test';
     return {
       protocolVersion: 2,
+      _meta: { steering: { supported: true, queuedReceipts: true }, 'deepseek-harness-acp/requiredRead': true, 'deepseek-harness-acp/fork': { by: 'userMessageId' } },
       info: { name: pkg.name, title: 'DeepSeek Harness', version: pkg.version },
       capabilities: {
         auth,
@@ -123,7 +124,7 @@ export function createV2() {
         }).catch(() => {});
       }
     });
-    return { sessionId, ...session.options(), availableCommands: [] };
+    return { sessionId, ...session.options(), availableCommands: providerProbe ? [] : commands };
   });
 
   handle('session/list', ({ params, signal }) => {
@@ -178,6 +179,17 @@ export function createV2() {
   });
 
   handle('session/set_config_option', ({ params, signal }) => active(params.sessionId).configure(params, signal));
+  const extension = { parse(params) {
+    if (typeof params?.sessionId !== 'string') throw RequestError.invalidParams();
+    return params;
+  } };
+  handle('_session/steering', ({ params }) => active(params.sessionId).steer(params.prompt), extension);
+  handle('session/fork', ({ params, signal }) => {
+    const session = active(params.sessionId);
+    if ((params.cwd != null && params.cwd !== session.cwd) ||
+        (params.messageId != null && typeof params.messageId !== 'string')) throw RequestError.invalidParams();
+    return session.branch(params.messageId, signal);
+  }, extension);
   handle('session/prompt', ({ params, signal }) => active(params.sessionId).prompt(params, signal));
   app.onNotification('session/cancel', ({ params: { sessionId } }) => {
     const session = sessions.get(sessionId);

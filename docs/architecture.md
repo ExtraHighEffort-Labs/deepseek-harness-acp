@@ -2,7 +2,7 @@
 
 # Architecture & ACP Protocol Reference
 
-Technical overview of **DeepSeek Harness ACP** (`v0.0.103`), its ACP v2/v1 protocol surface, internal modules, and offline verification suite.
+Technical overview of **DeepSeek Harness ACP** (`v0.0.104`), its ACP v2/v1 protocol surface, internal modules, and offline verification suite.
 
 ## Contents
 
@@ -14,7 +14,7 @@ Technical overview of **DeepSeek Harness ACP** (`v0.0.103`), its ACP v2/v1 proto
 
 ## ACP v2 vs. v1 Protocol Coverage
 
-The adapter registers all 14 v2 requests and the `session/cancel` notification defined in `@agentclientprotocol/sdk@2.15.0`'s `AGENT_METHODS`, while retaining a complete v1 fallback on the same stdio entry point. Unsupported methods remain unregistered (`-32601`).
+The adapter registers all 14 v2 requests and the `session/cancel` notification defined in `@agentclientprotocol/sdk@2.15.0`'s `AGENT_METHODS`, while retaining a complete v1 fallback on the same stdio entry point. The adapter also accepts the [steering and fork extensions](guide.md#interactive-work-in-acp-v2). Unsupported methods remain unregistered (`-32601`).
 
 | Area | ACP v2 Preview | ACP v1 Fallback |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 | **Questions** | Native `ask_user_question` via `elicitation/create` for clients supporting forms | Disabled |
 | **Account** | `auth/status`, `auth/status_update`, opt-in browser sign-in/sign-out (`DSH_ACP_ACCOUNT_AUTH=1`) | Account-only billing guard |
 | **Session Lifecycle** | `session/list`, `session/resume` + history replay, `session/set_title`, `session/delete`, prompt retries, cancel, ordered close | New, prompt, cancel, close |
-| **Context usage** | `usage_update` reports the latest context token count and available capacity. Unknown costs are omitted. | Unavailable |
+| **Context usage** | `usage_update` reports the latest context token count and available capacity. Turn counters are included in extension metadata. Unknown costs are omitted. | Unavailable |
 | **File Changes** | Structured absolute paths + bounded Git patches from `write`, `edit`, and `apply_patch` | Text only |
 | **Shell & Terminals** | Agent-owned terminal updates, base64 output, exit status, background tracking, `tool_call/cancel` & `terminal/cancel` | Text only |
 | **Plans** | Markdown plan review and todo-list updates | Disabled |

@@ -59,6 +59,10 @@ export async function apply(ctx) {
 
   let requests = 0;
   class ScriptedModel extends LlmAdapter {
+    async listModels(provider) {
+      return Promise.all(['deepseek-flash', 'deepseek-v4-pro', 'deepseek-fixture'].map(id => this.resolveModel(provider, id)));
+    }
+
     async resolveModel(provider, model) {
       const efforts = ['off', 'low', 'high', 'max'].map(id => ({ id, name: id }));
       return { provider, id: model, name: model, context: { contextWindow: 1_048_576 },
@@ -67,8 +71,16 @@ export async function apply(ctx) {
         reasoning: { efforts, defaultEffort: 'high' } };
     }
 
-    async *stream({ messages, system, signal, model, reasoningEffort, tools }) {
+    async *stream({ messages, system, signal, model, reasoningEffort, tools, purpose }) {
       requests++;
+      if (purpose === 'compaction') {
+        if (messages.some(m => m.content.some(b => b.text?.startsWith('fail-summary-test')))) {
+          throw new LlmError('private-test-detail', 'TRANSPORT');
+        }
+        yield { type: 'text-delta', index: 0, text: 'Synthetic summary.' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+        return;
+      }
       const index = messages.findLastIndex(m => m.role === 'user' && m.source.kind === 'user');
       const childTask = messages.findLastIndex(m => m.role === 'user' && m.source.kind === 'agent-message' &&
         m.content.some(b => b.text?.startsWith('team-fixture-')));
@@ -90,6 +102,11 @@ export async function apply(ctx) {
       if (text.startsWith('stderr ')) process.stderr.write(JSON.parse(text.slice(7)));
       // A goal that the session already has, for example from another Harness app.
       if (text === 'set-goal') ctx.get('goals').create(ctx.get('agents').list()[0], { objective: 'Keep going' });
+      if (text === 'steer-network-failure') {
+        await delay(500, undefined, { signal });
+        throw new LlmError('private-test-detail', 'TRANSPORT');
+      }
+      if (text === 'steer-window') await delay(500, undefined, { signal });
       if (text === 'slow') {
         yield { type: 'text-delta', index: 0, text: 'started' };
         await delay(20_000, undefined, { signal });

@@ -1,6 +1,6 @@
 {
   "name": "deepseek-harness-acp",
-  "version": "0.0.103",
+  "version": "0.0.104",
   "description": "Use DeepSeek Harness in T3 Code and other ACP clients with plan review, shared task boards, and resumable sessions.",
   "license": "MIT",
   "author": "ExtraHighEffort",

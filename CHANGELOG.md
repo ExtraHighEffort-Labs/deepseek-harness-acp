@@ -2,6 +2,23 @@
 
 All notable changes to **DeepSeek Harness ACP** are documented in this file.
 
+## [0.0.105] - 2026-12-27 · Stable
+
+Added support for DeepSeek Harness `0.4.0-rc.1` alongside the existing 0.3.x range. [Back up your Harness home](docs/setup.md#compatibility) before upgrading. Harness 0.4 removes the `workflow` script tool. Direct delegation and shared tasks remain available.
+
+### Added
+
+- Search conversations in the current workspace with `/search`. The lead can search earlier sessions when you enable **Search previous conversations**.
+- Use `/workspace save` to remember approved extra directories and `/workspace restore` to reapply them. Harness 0.4 synchronizes the folder list with its local workspace.
+- Choose an automatic compaction threshold and follow progress in ACP v2. Automatic summaries are off by default and can consume model tokens.
+- Retrieve original tool text with `/result`, including after compaction and restart.
+- Follow each teammate's steps and tool status in its child session. Replay shows recent tool activity without copying arguments or output.
+
+### Fixed
+
+- A required file read now gives Harness the exact target. Harness 0.4 can request one correction if the model skips the tool. ACP still requires a successful matching read before reporting success.
+- Search checks recent conversations while the shared index catches up. Longer result previews leave space for file contents after long Windows paths.
+
 ## [0.0.104](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104) - Stable · 2026-12-24
 
 These features require ACP v2. Your client determines which controls appear.

@@ -7,6 +7,7 @@ import { directory } from './input.js';
 import { harnessHome } from './v2/auth/billing.js';
 import { SessionIndex } from './v2/store.js';
 import { pageRequest } from './v2/pages.js';
+import { starts } from './v2/resources.js';
 
 export async function sessionCommand([flag, a, b, c, ...extra]) {
   const manifest = installation();
@@ -29,7 +30,14 @@ export async function sessionCommand([flag, a, b, c, ...extra]) {
   return sessionStorage(manifest, request);
 }
 
-export async function sessionStorage(manifest, request) {
+export function sessionStorage(manifest, request, { signal = AbortSignal.any([]), onBatch } = {}) {
+  // These short-lived SDK processes share the normal startup budget.
+  // Rapid client searches must leave the stdio loop free to serve session/list.
+  return starts.run(() => runStorage(manifest, request, signal, onBatch), signal);
+}
+
+async function runStorage(manifest, request, signal, onBatch) {
+  signal?.throwIfAborted();
   // Isolate the native storage services and their output. No prompt, tool
   // invocation or permission setting is dispatched by this command.
   const child = fork(new URL('./session-file-worker.js', import.meta.url), [manifest], {
@@ -38,13 +46,25 @@ export async function sessionStorage(manifest, request) {
   });
   const closed = once(child, 'exit');
   const timer = setTimeout(() => child.kill(), 120000);
+  const abort = () => child.kill();
+  // Once a registry write has started, let both stores finish. A cancelled
+  // read-only operation can discard the SDK process immediately.
+  const writable = request.cwd || ['save', 'clear'].includes(request.workspace?.action);
+  if (!writable) signal.addEventListener('abort', abort, { once: true });
   try {
-    const reply = once(child, 'message');
+    const reply = new Promise((resolve, reject) => {
+      child.on('message', answer => {
+        if (!answer.batch) return resolve([answer]);
+        try { onBatch?.(answer.batch); } catch (error) { reject(error); }
+      });
+    });
     child.send(request, () => {});
     const [answer] = await Promise.race([reply, closed.then(() => [])]);
+    signal?.throwIfAborted();
     if (!answer || answer.failure) throw new Error(answer?.failure ?? 'Session storage worker unavailable.');
     return answer.result;
   } finally {
+    signal.removeEventListener('abort', abort);
     clearTimeout(timer);
     child.stdin.end();
     const stop = setTimeout(() => child.kill(), 6000);

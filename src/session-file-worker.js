@@ -3,8 +3,8 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { open, unlink } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { fromHarness } from './installation.js';
+import { sdkPatchFiles } from './profile.js';
 import { normalizeTitle } from './v2/admin/title.js';
 import { defaults } from './v2/config.js';
 import { contentLayout, materializeContent, prepareContent, restoreContent } from './v2/content.js';
@@ -12,6 +12,8 @@ import { applyLinks, outcome, linkDetails, linkRecord, savedLinks } from './v2/h
 import { limits, replayPrompts } from './v2/images.js';
 import { pageRequest, readPage } from './v2/pages.js';
 import { SessionIndex } from './v2/store.js';
+import { searchHistory } from './v2/recall.js';
+import { workspaceFolders } from './v2/workspace.js';
 
 const format = 'deepseek-harness-acp/conversation-1';
 const maxBytes = 128 * 1024 * 1024;
@@ -176,10 +178,17 @@ async function run(request) {
   const [boot, app, records] = await Promise.all(
     ['dsh/profile-boot', 'dsh-app-boot', 'dsh-session-store'].map(name => fromHarness(manifest, name)));
   const { ctx, shutdown } = await boot.runProfile({ profile: 'sdk', args: [],
-    patchFiles: [fileURLToPath(new URL('./profile.yml', import.meta.url))], environment: app.loadLayeredEnv('dsh') });
+    patchFiles: sdkPatchFiles(app.getDshRuntimeVersion()), environment: app.loadLayeredEnv('dsh') });
   process.once('disconnect', () => shutdown.interrupt(0));
-  const index = new SessionIndex(manifest, { readOnly: !request.cwd });
+  const index = new SessionIndex(manifest, { readOnly: !request.cwd && !request.workspace });
   try {
+    if (request.workspace) return await workspaceFolders(ctx, index, request.workspace);
+    if (request.search) {
+      const { cwd, options, stream } = request.search;
+      return await searchHistory(ctx, index, cwd, options, {
+        batch: stream ? items => process.send({ batch: items }) : undefined,
+      });
+    }
     if (request.branch) {
       const dialogue = await exportTurns(ctx, index, records, request);
       if (dialogue.invalid) return dialogue;
@@ -196,7 +205,9 @@ function reply(value) {
 }
 try { reply({ result: await run(request) }); }
 catch (error) {
-  const failure = error.code === 'EEXIST' ? 'Choose a new output file.'
+  const failure = request.search ? 'Could not search the saved conversations.'
+    : request.workspace ? 'Could not verify the saved folders. Check the directories and Harness workspace.'
+    : error.code === 'EEXIST' ? 'Choose a new output file.'
     : error.code === 'IMAGE_UNAVAILABLE' ? 'Cannot export a missing, damaged or oversized image.'
     : 'Could not transfer the session. Check the ID, archive, workspace, and local storage.';
   reply({ failure });

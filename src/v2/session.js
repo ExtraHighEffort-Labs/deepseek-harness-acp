@@ -12,6 +12,8 @@ import { SessionResources } from './resources.js';
 import { linkDetails } from './history.js';
 import { historyKey } from './pages.js';
 import { retryIndex } from './store.js';
+import { resultOptions, searchOptions } from './recall.js';
+import { normalizeRoots } from './roots.js';
 import { Transcript } from './transcript.js';
 import { Teammates } from './teammates.js';
 import { V2Turn } from './turn.js';
@@ -161,8 +163,8 @@ export class Session {
     this.#send(this.#status);
   }
 
-  notice(title, description) {
-    this.#send({ sessionUpdate: 'notice', severity: 'warning', title, description });
+  notice(title, description, severity = 'warning') {
+    this.#send({ sessionUpdate: 'notice', severity, title, description });
   }
 
   cancelTeammate(id) {
@@ -556,6 +558,7 @@ export class Session {
     const settings = await this.#change(async () => {
       select(this.config, params, this.#models);
       const { configId, value } = params;
+      const restart = ['teamwork', 'auto_compact', 'history_search'].includes(configId);
       const prior = this.config[configId];
       if (this.config[configId] === value) {
         if (this.#dirtySettings) {
@@ -564,11 +567,11 @@ export class Session {
         }
         return this.options();
       }
-      if (configId === 'permissions' || configId === 'teamwork') {
+      if (configId === 'permissions' || restart) {
         // An existing approval must be answered or cancelled under the policy
         // that asked it. Do not change the permissions of in-flight work.
         if (this.#active) throw RequestError.invalidRequest(undefined,
-          'Wait for the current turn to finish before changing permissions or teamwork.');
+          'Wait for the current turn to finish before changing this setting.');
         if (configId === 'permissions') await this.#ready(this.#setup, false, signal);
       }
       await this.#opening?.catch(() => {});
@@ -579,15 +582,14 @@ export class Session {
       if (configId === 'model' && item?.admittingImage && !item.inserted) await item.promise.catch(() => {});
       this.#alive(signal);
       const worker = this.#harness;
-      if (configId === 'teamwork') {
-        // The delegation tools and their prompt guidance are profile plugins.
-        // Switch the private worker between turns so Off unmounts both.
+      if (restart) {
+        // The selected plugins and model tools belong to the private worker.
         if (this.transcript.background().length) throw RequestError.invalidRequest(undefined,
-          'Finish background commands before switching Agent teamwork.');
+          'Finish background commands before changing this setting.');
         await this.#retire();
         this.#alive(signal);
         const previous = this.config;
-        this.config = { ...previous, teamwork: value };
+        this.config = { ...previous, [configId]: value };
         try { await this.#ready(this.#setup, false, signal); }
         catch (error) { this.config = previous; throw error; }
       } else if (worker?.usable) {
@@ -619,7 +621,7 @@ export class Session {
         if (signal?.aborted || this.#closing) {
           this.config = { ...this.config, [configId]: prior };
           try {
-            if (configId === 'teamwork') await this.#retire();
+            if (restart) await this.#retire();
             else if (configId === 'permissions') this.#permissions = await worker.permissions(prior);
             else if (worker?.usable) await worker.configure({ [configId]: prior });
           } catch {
@@ -709,6 +711,36 @@ export class Session {
     }, signal);
   }
 
+  workspace(action = 'status', signal) {
+    if (!['status', 'save', 'restore', 'clear'].includes(action)) throw RequestError.invalidParams();
+    return this.#change(async () => {
+      if (action !== 'status' && (this.#active || this.transcript.background().length || this.teammates.busy)) {
+        throw RequestError.invalidRequest(undefined, 'Wait for the workspace to become idle.');
+      }
+      const workspace = { cwd: this.cwd, action, directories: this.#setup.additionalDirectories };
+      const result = await sessionStorage(this.#manifest, { workspace }, { signal });
+      if (result.conflict) throw RequestError.invalidRequest(undefined, 'Check and reapprove the workspace folders.');
+      if (action === 'restore' || action === 'clear') {
+        const additionalDirectories = normalizeRoots(result.saved, this.cwd);
+        await this.#apply({ ...this.#setup, additionalDirectories }, false, signal);
+      }
+      return { ...result, active: this.additionalDirectories };
+    }, signal);
+  }
+
+  toolResult(params, signal) {
+    const options = resultOptions(params);
+    return this.#change(async () => {
+      let result = { items: [] };
+      if (this.started) {
+        await this.#ready(this.#setup, false, signal);
+        result = await this.#harness.toolResult(options);
+      } else if (options.seq != null) throw RequestError.invalidParams();
+      if (result.invalid) throw RequestError.invalidParams(undefined, 'No such tool result or page.');
+      return result;
+    }, signal);
+  }
+
   async #command(item) {
     const { key, command: [, command, value] } = item;
     const controller = this.#commandController = item.controller = new AbortController();
@@ -740,6 +772,17 @@ export class Session {
 
   async #execute(command, value, signal) {
     let output, compact;
+    if (command === 'search') {
+      const search = { cwd: this.cwd, options: searchOptions({ query: value }) };
+      await retryIndex(this.#index, signal);
+      output = JSON.stringify(await sessionStorage(this.#manifest, { search }, { signal }));
+    }
+    if (command === 'workspace') output = JSON.stringify(await this.workspace(value, signal));
+    if (command === 'result') {
+      if (value != null && !/^\d+(?:[ \t]+\d+)?$/.test(value)) throw RequestError.invalidParams();
+      const [seq, offset] = value?.split(/[ \t]+/).map(Number) ?? [];
+      output = JSON.stringify(await this.toolResult({ seq, offset }, signal));
+    }
     if (command === 'skills' || command === 'compact') {
       output = await this.#change(async () => {
         try {
@@ -772,7 +815,7 @@ export class Session {
         this.#announce();
       }, signal);
     }
-    if (value || command === 'plan') {
+    if ((command === 'model' && value) || command === 'plan') {
       await this.configure({ configId: command === 'model' ? 'model' : 'mode', type: 'id',
         value: command === 'model' ? value : value ?? 'plan' }, signal);
     }
@@ -802,7 +845,8 @@ export class Session {
     if (signal.aborted) throw RequestError.requestCancelled();
     this.#alive();
     const match = prompt.length === 1 && prompt[0].type === 'text' &&
-      /^\/(status|model|plan|compact|skills)(?:[ \t]+(\S+))?$/.exec(prompt[0].text.trim());
+      (/^\/(status|model|plan|compact|skills)(?:[ \t]+(\S+))?$/.exec(prompt[0].text.trim()) ??
+        /^\/(search|result|workspace)(?:\s+([\s\S]+))?$/.exec(prompt[0].text.trim()));
     let item;
     if (key != null) {
       item = this.#pending.get(key);
@@ -824,7 +868,7 @@ export class Session {
       if (queuedBytes) this.#resources.reserve(this.#queue.length, queuedBytes);
       try {
         const config = this.#changing ? { ...this.config, inputModalities: ['text', 'image'] } : this.config;
-        if (match && !['model', 'plan'].includes(match[1]) && match[2]) throw RequestError.invalidParams();
+        if (match && ['status', 'compact', 'skills'].includes(match[1]) && match[2]) throw RequestError.invalidParams();
         const read = requiredRead(_meta, this.cwd);
         if (match && read) throw RequestError.invalidParams(undefined, 'A slash command cannot require a file read.');
         item = { command: match, requiredRead: read, content: prepareContent(prompt, config), prompt, key, queuedBytes,

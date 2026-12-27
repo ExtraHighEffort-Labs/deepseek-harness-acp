@@ -1,0 +1,4 @@
+# Harness 0.4 can grant workspace writes from a saved environment. ACP owns
+# the additionalDirectories list and replaces it on every session/resume.
+- id: session-environment
+  disabled: true

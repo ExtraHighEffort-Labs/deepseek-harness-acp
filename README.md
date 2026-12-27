@@ -1,15 +1,13 @@
 # ![DeepSeek Harness ACP](assets/banner.svg)
 
 [![CodeBuild checks](https://img.shields.io/badge/CodeBuild-Linux%20%2B%20Windows-315272)](CONTRIBUTING.md#codebuild-checks)
-[![Stable v0.0.104](https://img.shields.io/badge/stable-v0.0.104-0f766e)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104)
+[![Stable v0.0.105](https://img.shields.io/badge/stable-v0.0.105-0f766e)](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.105)
 [![ACP v2 preview and v1](https://img.shields.io/badge/ACP-v2%20preview%20%2B%20v1-5556ae)](docs/architecture.md#acp-v2-vs-v1-protocol-coverage)
 [![MIT license](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
 
 Connect **DeepSeek Harness** to **T3 Code** or another [Agent Client Protocol](https://agentclientprotocol.com/) client. Review plans and diffs, approve commands, and follow teammates on a shared task board without leaving your editor.
 
-**[0.0.104 is the stable release](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104).** Use the [quick start](#quick-start) below or [copy a setup prompt for your coding agent](https://extrahigheffort-labs.github.io/deepseek-harness-acp/).
-
-[Steer a running task, branch a conversation and inspect token use per turn](docs/guide.md#interactive-work-in-acp-v2) with a compatible ACP v2 client. Back up your Harness home before upgrading. See the [known limitations](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104#known-limitations).
+The [stable 0.0.105 adapter](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.105) supports Harness `0.4.0-rc.1` and the existing 0.3.x range. ACP v2 clients can [search conversations and recover tool results](docs/guide.md#search-and-recover-work), remember approved folders and follow individual teammate tools.
 
 [Quick start](#quick-start) · [User guide](docs/guide.md) · [Troubleshooting](docs/troubleshooting.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
@@ -19,18 +17,18 @@ You need npm and a supported Node.js runtime (`^24.22.3 || >=26.13.1`). On Windo
 
 ### 1. Install Harness and the adapter
 
-Download the [stable 0.0.104 archive](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.104/deepseek-harness-acp-0.0.104.tgz) and [checksum](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/download/v0.0.104/deepseek-harness-acp-0.0.104.tgz.sha256) to the same folder. [Verify the archive](docs/setup.md#verify-the-download), then run the command for your platform in that folder.
+Before trying Harness 0.4, [back up your Harness home](docs/setup.md#compatibility) or use a separate `DSH_HOME`. [Verify the 0.0.105 archive](docs/setup.md#verify-the-download) and run the command for your platform in the download folder. Harness 0.4 is a release candidate. If you prefer to stay on 0.3, use `@deepseek-ai/dsh@0.3.0-rc.4` instead. [Copy a setup prompt for your coding agent](https://extrahigheffort-labs.github.io/deepseek-harness-acp/#install).
 
-**Linux and macOS** (macOS is unverified)
+**macOS and Linux**
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.3.0-rc.4 ./deepseek-harness-acp-0.0.104.tgz
+npm install -g @deepseek-ai/dsh@0.4.0-rc.1 ./deepseek-harness-acp-0.0.105.tgz
 ```
 
 **Windows PowerShell**
 
 ```powershell
-npm.cmd install -g @deepseek-ai/dsh@0.3.0-rc.4 ./deepseek-harness-acp-0.0.104.tgz
+npm.cmd install -g @deepseek-ai/dsh@0.4.0-rc.1 ./deepseek-harness-acp-0.0.105.tgz
 ```
 
 [Verify the download](docs/setup.md#verify-the-download) · [Run from source](CONTRIBUTING.md#local-setup) · [Check compatibility](docs/setup.md#compatibility)
@@ -38,11 +36,10 @@ npm.cmd install -g @deepseek-ai/dsh@0.3.0-rc.4 ./deepseek-harness-acp-0.0.104.tg
 ### 2. Check your installation and sign in
 
 ```sh
-deepseek-harness-acp --version
 deepseek-harness-acp --print-config
 ```
 
-Confirm the expected version, then look for **OK** beside **Node runtime** and **Harness CLI**. Keep the paths for the next step. Run the sign-in command it prints, usually `dsh web`. Choose **Sign in** in the browser, then stop the web server with Ctrl+C.
+Look for **OK** beside **Node runtime** and **Harness CLI**. Keep the paths for the next step. Run the sign-in command it prints, usually `dsh web`. Choose **Sign in** in the browser, then stop the web server with Ctrl+C.
 
 If PowerShell blocks scripts, use `deepseek-harness-acp.cmd --print-config` and `dsh.cmd web`. If the output includes a full PowerShell command for an older Node.js version, use that command for sign-in.
 
@@ -74,12 +71,15 @@ If the provider doesn’t appear, run `deepseek-harness-acp --doctor`. It checks
 | Mode | Default | Use [Plan](docs/guide.md#plan-mode) to review the approach before implementation. |
 | Harness permissions | Harness default | Choose [Read-only, Workspace write, or Full access](docs/guide.md#harness-permissions) for the current session. |
 | Agent teamwork | Off | Enable [teammates and a shared task board](docs/guide.md#agent-teamwork). Teammates work in the same checkout and can use additional tokens. |
+| Auto-compact context | Off | Let Harness summarize older context at a selected threshold. Summaries use model tokens. |
+| Search previous conversations | Off | Let the lead search earlier ACP sessions with the same primary workspace. |
 
 T3 Code’s approval policy and the Harness sandbox are separate. **Full access** disables the Harness sandbox. **Plan** leaves your permission settings unchanged.
 
 ## Explore the adapter
 
-- **[Interactive work in ACP v2](docs/guide.md#interactive-work-in-acp-v2).** Refresh models, use slash commands, steer a running turn, fork a conversation or inspect turn token counts with a compatible v2 client.
+- **[Interactive work](docs/guide.md#interactive-work-in-acp-v2).** Refresh models, use slash commands, steer a running turn, fork a conversation or inspect turn token counts with a compatible v2 client.
+- **[Continue a task](docs/guide.md#search-and-recover-work).** Use `/search` for saved conversations, `/result` for original tool text after compaction, and `/workspace save` to remember approved folders.
 - **Bring in context.** Add [files, images, and workspace folders](docs/guide.md#attachments) or [transcribe voice clips locally](docs/audio.md).
 - **Manage a session.** [Resume earlier work](docs/guide.md#session-titles--deletion), inspect diffs, and [stop a running command](docs/guide.md#stopping--cancelling-work).
 - **Move a conversation.** [Browse saved turns, export a copy or import it into another workspace](docs/sessions.md).

@@ -1,8 +1,8 @@
 // Private child process. Its stdin/stdout belong to the installed dsh SDK server.
 // The separate Node IPC channel carries readiness and session-scoped controls.
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { fromHarness } from './installation.js';
+import { sdkPatchFiles } from './profile.js';
 import { redact } from './log.js';
 import { guardWebBilling, webTools } from './v2/auth/web-billing.js';
 import { recordCancel } from './v2/tool-cancel.js';
@@ -34,14 +34,16 @@ async function reportRefusedEnv(error) {
 const manifest = process.argv[2];
 const useV2 = process.argv[3] === 'v2';
 const teamwork = useV2 && process.argv.slice(4).includes('teamwork');
+const autoCompact = useV2 && process.argv.slice(4).some(arg => /^auto-compact=(1|50|70|85|90)$/.test(arg));
 // Start loading the SDK profile alongside the optional session modules.
-const [boot, app, protocol, v2, records, sandbox] = await Promise.all([
+const [boot, app, protocol, v2, records, sandbox, tools] = await Promise.all([
   fromHarness(manifest, 'dsh/profile-boot'),
   fromHarness(manifest, 'dsh-app-boot'),
   fromHarness(manifest, 'dsh-sdk-protocol'),
   useV2 ? import('./v2/worker.js') : undefined,
   useV2 && fromHarness(manifest, 'dsh-session-store'),
   teamwork && fromHarness(manifest, 'dsh-sandbox-policy'),
+  useV2 && fromHarness(manifest, 'dsh-tools'),
 ]);
 let environment;
 try {
@@ -53,11 +55,9 @@ try {
 const { ctx, shutdown } = await boot.runProfile({
   profile: 'sdk',
   args: [],
-  // v2/questions.yml offers ask_user_question to a client with form elicitation.
-  patchFiles: ['./profile.yml', ...(v2 ? ['./v2/profile.yml'] : []),
-    ...(v2 && process.argv.slice(4).includes('questions') ? ['./v2/questions.yml'] : []),
-    ...(teamwork ? ['./v2/teamwork.yml'] : [])]
-    .map(path => fileURLToPath(new URL(path, import.meta.url))),
+  patchFiles: sdkPatchFiles(app.getDshRuntimeVersion(), {
+    v2: useV2, questions: process.argv.slice(4).includes('questions'), teamwork, autoCompact,
+  }),
   environment,
 });
 
@@ -92,7 +92,9 @@ await ctx.plugin({
       if (webTools.has(exec.name)) await guardWebBilling(ctx, provider);
       return next();
     });
-    const control = v2?.supplement(scope, events, provider, records, sandbox);
+    const control = v2?.supplement(scope, events, provider, records, sandbox, {
+      manifest, defineTool: tools?.defineTool, search: process.argv.slice(4).includes('history-search'),
+    });
     const onMessage = async message => {
       if (message?.type === 'cancel') {
         const agent = scope.agents.get(message.sessionId);

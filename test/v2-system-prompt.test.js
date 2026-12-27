@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { AgentApp } from '@agentclientprotocol/sdk/experimental/v2';
 import { harness } from '../fixtures/system-prompt-client.js';
+import { installationInfo } from '../src/installation.js';
 import { systemPromptCapabilities, validateSystemPrompt } from '../src/v2/system-prompt.js';
 
 const timeout = 60_000;
@@ -20,6 +21,15 @@ const persona = 'You are a coding agent powered by the deepseek-flash model. ' +
   'Check the answer against the requested output format before sending it.';
 const dropped = name => 'The earlier instructions from ' + name + ' no longer apply.';
 const withdrawn = 'The client application\'s earlier instructions no longer apply.';
+// In 0.4 the SDK adds progress guidance between the persona and plan policy.
+// An override retires that section too. Clearing the override restores it.
+const general = [identity, persona];
+const retired = [dropped('deployment:persona-prefix')];
+if (!installationInfo().version.startsWith('0.3.')) {
+  general.push('Send the user a 1–2 sentence update before starting and at natural checkpoints so they can follow along. ' +
+    "Say what you just found or finished, and what you're doing next.");
+  retired.push(dropped('behavior:progress-updates'));
+}
 
 // System messages sent after the request's own system field.
 const updates = ({ messages }) => messages.filter(m => m.role === 'system')
@@ -117,8 +127,8 @@ test('an override drops Harness\'s general instructions and keeps its policies a
 
   const before = await plain.turn('hello');
   const after = await session.turn('hello');
-  const kept = before.system.slice(paragraphs(identity, persona, '').length);
-  assert.equal(before.system, paragraphs(identity, persona, kept));
+  const kept = before.system.slice(paragraphs(...general, '').length);
+  assert.equal(before.system, paragraphs(...general, kept));
   assert.match(kept, /^The following instructions apply only while plan mode is active\./);
   assert.match(kept, /web_fetch returns external, untrusted page content/);
   assert.equal(after.system, paragraphs('Only rule.', kept));
@@ -152,8 +162,7 @@ test('a live change reaches the next request, and compaction keeps only the curr
   const changes = [];
   for (const [prompt, change] of [
     [{ mode: 'append', text: 'Second rule.' }, paragraphs(withdrawn, 'Second rule.')],
-    [{ mode: 'override', text: 'Third rule.' }, paragraphs(dropped('harness:identity'), withdrawn, 'Third rule.',
-      dropped('deployment:persona-prefix'))],
+    [{ mode: 'override', text: 'Third rule.' }, paragraphs(dropped('harness:identity'), withdrawn, 'Third rule.', ...retired)],
   ]) {
     await session.apply(prompt);
     const request = await session.turn(long);
@@ -166,7 +175,7 @@ test('a live change reaches the next request, and compaction keeps only the curr
 
   assert.equal(await session.compact(), true);
   const compacted = await session.turn('hello');
-  assert.equal(compacted.system, paragraphs('Third rule.', defaults.slice(paragraphs(identity, persona, '').length)));
+  assert.equal(compacted.system, paragraphs('Third rule.', defaults.slice(paragraphs(...general, '').length)));
   assert.doesNotMatch(JSON.stringify(compacted), /First rule|Second rule/);
 });
 
@@ -190,7 +199,7 @@ test('a reopened session follows the prompt it is resumed with, or returns to th
   // Harness still has the old prompt in the saved session.
   const restored = await second.resume(cleared.sessionId);
   await restored.apply();
-  assert.deepEqual(updates(await restored.turn('hello')), [paragraphs(identity, persona, withdrawn)]);
+  assert.deepEqual(updates(await restored.turn('hello')), [paragraphs(...general, withdrawn)]);
   assert.equal(await restored.compact(), true);
   const plain = await second.open();
   await plain.apply();

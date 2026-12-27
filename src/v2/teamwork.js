@@ -7,12 +7,23 @@ export function taskSummary({ id, subject, status, ownerName }) {
 const levels = ['read-only', 'workspace-write', 'danger-full-access'];
 export const teammateRecord = 'plugin:deepseek-harness-acp/teammate';
 
-// Persist only the association and outcome. Native child transcripts hold
-// their own messages. Never copy a task prompt or a tool result to this record.
+const toolName = name => typeof name === 'string' && /^[\w.-]{1,128}$/.test(name) ? name : 'tool';
+export const recentTools = 32;
+
+// Persist a bounded activity summary. The task text, tool inputs and outputs
+// and private reasoning remain in the child's own history.
 export function association(data) {
-  const { id, parent, name, cwd, stop } = data ?? {};
+  const { id, parent, name, cwd, stop, step, tools } = data ?? {};
   if (![id, parent, name, cwd].every(value => typeof value === 'string' && value)) return;
-  return { id, parent, name, cwd, ...(typeof stop === 'string' && { stop }) };
+  const record = { id, parent, name, cwd };
+  if (typeof stop === 'string') {
+    record.stop = stop;
+    if (Number.isSafeInteger(step) && step > 0) record.step = step;
+    if (Array.isArray(tools)) record.tools = tools.slice(-recentTools).flatMap(item =>
+      typeof item?.toolCallId === 'string' && ['failed', 'cancelled', 'completed'].includes(item.status)
+        ? [{ toolCallId: item.toolCallId, name: toolName(item.name), status: item.status }] : []);
+  }
+  return record;
 }
 
 // Each SDK process owns one root. Harness pins the child's sandbox at birth
@@ -56,12 +67,34 @@ export function installTeamwork(scope, events, sandbox, applyPrompt, applyRoots,
       const name = scope.get('subagents').namesOf(agent).self;
       const cwd = scope.get('workingDirectory').get(agent.session);
       const run = { id, parent, name, cwd, runId };
-      runs.set(id, run);
+      runs.set(id, { ...run, step: 0, pending: new Map(), tools: [] });
       publish(run);
     });
-    scope.on('session/event', (session, { type, surfaceOp, data }) => {
+    function progress(run, change) {
+      events.notify('acp/team', { sessionId: root.id, id: run.id, runId: run.runId, ...change });
+    }
+    function finishTool(run, callId, status) {
+      const tool = run.pending.get(callId);
+      if (!tool) return;
+      run.pending.delete(callId);
+      const result = { ...tool, status };
+      run.tools.push(result);
+      if (run.tools.length > recentTools) run.tools.shift();
+      progress(run, { tool: result });
+    }
+    scope.on('session/event', (session, { type, surfaceOp, data, seq }) => {
       const run = runs.get(session.id);
-      if (!run || type !== 'user/message' || surfaceOp !== 'append' ||
+      if (!run) return;
+      if (type === 'step/start') return progress(run, { step: ++run.step });
+      if (type === 'tool/call') {
+        const tool = { toolCallId: run.runId + ':' + seq, name: toolName(data.name), status: 'in_progress' };
+        run.pending.set(data.callId, tool);
+        return progress(run, { tool });
+      }
+      if (type === 'tool/result' && surfaceOp === 'append') {
+        return finishTool(run, data.message.toolCallId, data.message.isError ? 'failed' : 'completed');
+      }
+      if (type !== 'user/message' || surfaceOp !== 'append' ||
           data.source?.kind !== 'agent-message' || run.parent !== data.source.senderSessionId) return;
       // 0.3.0-rc.2 createAgentMessage puts the sender label before the
       // model-authored text and can append private SDK delivery guidance.
@@ -75,7 +108,9 @@ export function installTeamwork(scope, events, sandbox, applyPrompt, applyRoots,
       if (!run || run.runId !== runId) return;
       runs.delete(id);
       const answer = lastAssistantMessage?.filter(b => b.type === 'text').map(b => b.text).join('');
-      publish({ ...run, stop: stopReason, answer });
+      for (const key of run.pending.keys()) finishTool(run, key, stopReason === 'aborted' ? 'cancelled' : 'failed');
+      const { pending, ...summary } = run;
+      publish({ ...summary, stop: stopReason, answer });
     });
   }
 

@@ -12,6 +12,7 @@ Detailed guide to using **DeepSeek Harness ACP** in T3 Code and other ACP v2 cli
 - [What T3 Code Passes On](#what-t3-code-passes-on)
 - [Attachments](#attachments)
 - [Extra Workspace Folders](#extra-workspace-folders)
+- [Search and recover work](#search-and-recover-work)
 - [System Prompts](#system-prompts)
 - [Session Titles & Deletion](#session-titles--deletion)
 - [Stopping & Cancelling Work](#stopping--cancelling-work)
@@ -40,13 +41,13 @@ Detailed guide to using **DeepSeek Harness ACP** in T3 Code and other ACP v2 cli
 
 Enable **Agent teamwork** before sending work that benefits from parallel delegation. Harness decides when to delegate (to test it explicitly, ask the lead to create a shared task, assign a teammate to inspect a file, and mark the task done).
 
-- The lead can spawn fresh or forked teammates, exchange messages, list/wait/interrupt teammates, manage shared tasks, and run Harness `workflow` scripts that start several subagents at once.
-- T3 receives shared board updates with owners and progress. Each local [ACP child session](https://agentclientprotocol.com/protocol/v2/subagents) reports its assignment, status, and final reply.
+- The lead can spawn fresh or forked teammates, exchange messages, list, wait for or interrupt teammates, and manage shared tasks. Harness 0.3.x also offers `workflow` scripts. [Harness 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1) removed that tool. Ask the lead to delegate directly instead.
+- Each local [ACP child session](https://agentclientprotocol.com/protocol/v2/subagents) reports its assignment, step notices, tool names and status, and final reply. Look for `notice` and `tool_call_update` on the child session ID. The extra updates omit tool arguments, output and reasoning.
 - Child sessions share the same checkout (no separate worktrees), inherit the lead's sandbox, extra folders, and system instructions, and cannot grant themselves wider permissions.
 - The toggle is saved per session. Change it while idle after background commands finish:
   - Turning it **off** removes delegation tools and hides the task board.
   - Turning it **on** restores existing tasks without re-running them.
-- Replaying a session restores the task board and child outcomes without replaying internal child transcripts as duplicate user messages.
+- Replay restores the task board and child outcomes. New completed runs also save the final step number and up to 32 recent tool statuses per teammate.
 
 > More active teammates increase token usage.
 
@@ -119,6 +120,9 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
   - Windows shell commands can read extra folders, but require approval to write in them.
 - Harness does not restrict reads to the workspace, so omitting a folder does not hide it from read tools.
 - Each `session/resume` replaces the entire list (omitting it removes all extra folders). Running processes keep the permissions they started with; folder existence and symlink targets are re-verified before each model request.
+- Use `/workspace save` to remember the active extra directories for this primary folder. Harness 0.4 synchronizes the list to its local workspace. Harness 0.3 stores the list in ACP only. A different or ambiguous native folder list can block saving.
+- Use `/workspace restore` in an idle session. On `session/new` or `session/resume` you can instead omit `additionalDirectories` and send `"_meta":{"deepseek-harness-acp/restoreDirectories":true}`. ACP checks the saved directory identities and native list before restoring them. Explicitly approve any replacement directories.
+- `/workspace status` shows active and saved folders. Check `restorable` for the result of the identity checks. `/workspace clear` detaches extras in this session, forgets the saved approval and clears a matching native list. Other open sessions keep their existing setup. Clients can also call `session/workspace` with `sessionId` and `action` set to `status`, `save`, `restore` or `clear`.
 
 ---
 
@@ -139,7 +143,7 @@ ACP v2 prompts accept these [content types](https://agentclientprotocol.com/prot
 
 ## Interactive work in ACP v2
 
-These controls are available in [0.0.104](setup.md#install-00104) and later. Your ACP v2 client determines which controls appear. When branching after a correction, select the last steering message in the turn to include the complete exchange. See the [known limitations](https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp/releases/tag/v0.0.104#known-limitations).
+When branching after a correction, select the last steering message in the turn to include the complete exchange. [Install stable 0.0.105](setup.md#install-00105) to use search and saved results.
 
 Send a command as one plain text block. Commands run in submission order. Their replies are transient and stay out of the model conversation. Client command menus vary.
 
@@ -151,6 +155,9 @@ Send a command as one plain text block. Commands run in submission order. Their 
 | `/plan` or `/plan default` | Enter or leave planning with the same permission preset. |
 | `/skills` | List names of user-invocable Harness skills. |
 | `/compact` | Ask Harness to compact history. This can consume model tokens. |
+| `/search June receipt` | Look for a phrase in conversations in this workspace. |
+| `/result` or `/result 42 8192` | List recent results or retrieve the text at event 42 starting at offset 8192. |
+| `/workspace status` | Inspect [saved and active workspace folders](#extra-workspace-folders). |
 
 **Steering.** Clients can send `_session/steering` with `sessionId` and a `prompt` containing one text block up to 64 KiB. A `queued` receipt includes the message ID. Match that ID to a user message or inspect `_meta["deepseek-harness-acp/steering"]` on the final idle update. Each entry reports `inserted`, `not_inserted`, or `unknown` when the worker ended without confirmation. Even after insertion, check the stop reason to see whether the turn finished. Cancellation can discard pending steering. If the outcome is `promptRequired`, submit a regular prompt. Ordinary overlapping prompts remain queued.
 
@@ -158,15 +165,32 @@ Send a command as one plain text block. Commands run in submission order. Their 
 
 **Manual compaction.** Read `_meta["deepseek-harness-acp/compact"]` on the idle update for the outcome, item count on success, and whether a summary retry was requested. A failed summary reports `stopReason: "error"` and cancellation reports `cancelled`. An empty history is a successful no-op. With the normal account retry policy, one eligible timeout or transport failure can retry the summary before it is committed.
 
-**Required reads.** For a task that depends on reading a specific file, ask the agent to read it and set `_meta["deepseek-harness-acp/requiredRead"]` on `session/prompt` to the workspace-relative file name. This checks the matching native `read` tool result in this turn. It grants no permission and performs no extra read. Inspect `_meta["deepseek-harness-acp/readCompleted"]` at idle. An otherwise successful answer without that read ends in error. A successful read alone cannot guarantee the model interpreted the file correctly.
+**Automatic compaction.** While idle, set `auto_compact` through `session/set_config_option` with type `id`. Choose `off` (default) or a percentage string such as `"70"`. The options are 1, 50, 70, 85 and 90. The 1% option is for testing and may trigger frequent paid summaries. Harness applies its own headroom and context rules. Follow the notices and check `_meta["deepseek-harness-acp/compactions"]` on the idle update for outcomes, items summarized, omitted items and whether tool text was shortened for a summary.
+
+**Required reads.** Ask the agent to read the file and set `_meta["deepseek-harness-acp/requiredRead"]` on `session/prompt` to its workspace-relative path. ACP gives the model the path on the first step. With thinking off, ACP also selects the native `read` tool when available on DeepSeek’s official endpoint. Harness still checks permissions.
+
+On Harness 0.4, if the model answers without calling a tool, ACP discards that first answer and requests one correction. This can consume an additional model request. A denied, failed or wrong-file tool call does not trigger this retry. At idle, `_meta["deepseek-harness-acp/readRetried"]` is true if the correction was requested. Check `_meta["deepseek-harness-acp/readCompleted"]` for a successful matching read in this turn. An otherwise successful answer without that evidence ends in error. A successful read alone cannot guarantee the model interpreted the file correctly.
 
 **Branching.** Call `session/fork` on an open idle session with its `sessionId`. Supply an optional `messageId` from a user message to include the dialogue through that completed exchange. Resume the returned ID with `session/resume` in the original workspace. The copy uses the [session transfer rules](sessions.md), starts with fresh settings and shares the existing files. This does not roll back edits or create a Git worktree.
 
 **Turn tokens.** Inspect `usage_update._meta["deepseek-harness-acp/turnUsage"]` for running turn totals. Harness reports uncached `inputTokens`, `outputTokens`, and when available `totalTokens`, `cacheReadTokens`, `cacheWriteTokens` and `reasoningTokens`. Each update replaces the preceding reading. Missing measurements stay absent. The counts cover the reporting agent only.
 
+## Search and recover work
+
+Use `/search June receipt` to find an earlier conversation. ACP searches sessions in the same primary directory, including imported sessions and excluding deleted ones. Adding an extra folder does not widen the search. A match is a snippet, so check the source conversation before relying on it.
+
+- Send `session/search` with `sessionId` or absolute `cwd`, a `query` of up to 512 characters and an optional `limit` of 1–50 (default 10). The default `fields` are `title`, `prompt`, `response` and `tool-call`. Clients can explicitly request `thinking`. Check `items`, `hasMore` and `complete` in the response. An incomplete search can miss recent sessions.
+- For incremental matches, call `session/searchStream` with the same parameters and a short string `token`. Match `_session/search_update` notifications by token. The final reply includes the whole result page.
+- The lead gets `acp_search_sessions` only when you enable the saved `history_search` boolean. It searches other sessions in the workspace. Matches can then enter model requests and the current history. Turning the option off stops new lookups.
+
+Use `/result` to list recent tool results. Pick a sequence number and send `/result 42` to retrieve the first page. Each result belongs to the current session. No tool runs again.
+
+- Call `session/tool_result` with `sessionId` to list up to ten entries. Continue with `before` set to `nextBefore`. Pass `seq` to read text. Supply the returned `nextOffset` as `offset` to continue. The default page size is 8,192 UTF-16 code units and the maximum `limit` is 32,768.
+- The lead can use `acp_tool_result` to retrieve the same saved text. Recovery covers what Harness originally recorded. It cannot reconstruct output a tool omitted, binary attachments or another session's history.
+
 ## Session Titles & Deletion
 
-- **Resume (`session/resume`)** opens a saved session in its original workspace. ACP v2 clients can request history from the start with `replayFrom` set to `{"type":"start"}`. Supply extra folders, client MCP servers and custom instructions again when reconnecting.
+- **Resume (`session/resume`)** opens a saved session in its original workspace. ACP v2 clients can request history from the start with `replayFrom` set to `{"type":"start"}`. Reconnect with the client MCP servers and custom instructions. Send extra folders again or explicitly [restore the approved list](#extra-workspace-folders).
 - **History.** A saved turn can show its last stop reason, including cancellation, alongside any partial answer. New resource links retain their title, description, MIME type, size and supported annotations. Older links may have only a name and URI.
 - **Move a conversation.** Use the [session commands](sessions.md) to inspect a few turns or import a copy under a new ID. The copy uses the destination's settings.
 - **Rename (`session/set_title`):** Renames an open or saved session (up to 80 bytes following Harness rules). Persists across restarts and overrides generated titles. When also renamed in `dsh web`, the newer user-chosen title wins.

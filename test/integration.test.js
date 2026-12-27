@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { DSH_MIN_VERSION, DSH_VERSION, installation } from '../src/installation.js';
+import { installation, installationInfo } from '../src/installation.js';
 import { root, start } from '../fixtures/client.js';
 
 const slow = new URL('../fixtures/slow-start.js', import.meta.url);
@@ -28,11 +28,12 @@ async function afterStartup(next, sessionId) {
 }
 
 test('runs on a tested Harness version and refuses an unsupported release', async t => {
-  const actual = JSON.parse(await readFile(installation(), 'utf8'));
+  const info = installationInfo();
+  const actual = JSON.parse(await readFile(info.manifest, 'utf8'));
   assert.equal(actual.name, '@deepseek-ai/dsh');
   // The daily canary tries a newer build on purpose. Every other test decides whether that one works.
   if (process.env.DSH_ACP_ALLOW_UNTESTED_DSH !== '1') {
-    assert.ok([DSH_VERSION, DSH_MIN_VERSION].includes(actual.version), actual.version + ' is not a tested version');
+    assert.ok(info.tested, actual.version + ' is not a tested version');
   }
   await mkdir(root, { recursive: true });
   const dir = await mkdtemp(join(root, 'version-'));

@@ -4,11 +4,13 @@ import pkg from '../../package.json' with { type: 'json' };
 import { DSH_VERSION, InstallationError, installation } from '../installation.js';
 import { directory, fullyQualified } from '../input.js';
 import { log } from '../log.js';
+import { sessionStorage } from '../session-files.js';
 import { registerAdmin } from './admin.js';
 import { createAuth } from './auth.js';
 import { bindServers, commands, mcpEntries } from './config.js';
 import { contentCapabilities } from './content.js';
 import { normalizeRoots } from './roots.js';
+import { searchOptions } from './recall.js';
 import { SessionResources } from './resources.js';
 import { historyKey, pageRequest } from './pages.js';
 import { Session } from './session.js';
@@ -76,7 +78,10 @@ export function createV2() {
     providerProbe = params.info?.name === 't3-code-provider-test';
     return {
       protocolVersion: 2,
-      _meta: { steering: { supported: true, queuedReceipts: true }, 'deepseek-harness-acp/requiredRead': true, 'deepseek-harness-acp/fork': { by: 'userMessageId' } },
+      _meta: { steering: { supported: true, queuedReceipts: true }, 'deepseek-harness-acp/requiredRead': true,
+        'deepseek-harness-acp/fork': { by: 'userMessageId' }, 'deepseek-harness-acp/search': { stream: true },
+        'deepseek-harness-acp/toolResult': true, 'deepseek-harness-acp/restoreDirectories': true,
+        'deepseek-harness-acp/teammateProgress': true },
       info: { name: pkg.name, title: 'DeepSeek Harness', version: pkg.version },
       capabilities: {
         auth,
@@ -89,11 +94,19 @@ export function createV2() {
     };
   });
 
+  async function restoreFolders(cwd, setup, params, signal) {
+    if (params.additionalDirectories != null) throw RequestError.invalidParams(undefined, 'Choose saved or explicit directories.');
+    const result = await sessionStorage(manifest, { workspace: { cwd, action: 'restore' } }, { signal });
+    if (result.conflict) throw RequestError.invalidRequest(undefined, 'Reapprove the workspace folders first.');
+    setup.additionalDirectories = normalizeRoots(result.saved, cwd);
+  }
+
   handle('session/new', async ({ params, signal }) => {
     const { cwd, setup } = workspace(params);
     // Discovery stays synchronous unless this client can offer sign-in.
     const admission = account.beforeSession({ cwd, signal });
     if (admission) await admission;
+    if (params._meta?.['deepseek-harness-acp/restoreDirectories'] === true) await restoreFolders(cwd, setup, params, signal);
     connected(signal);
     const sessionId = randomUUID();
     const bindings = new Map();
@@ -157,6 +170,7 @@ export function createV2() {
     const { cwd, setup } = workspace(params);
     const admission = account.beforeSession({ cwd, signal });
     if (admission) await admission;
+    if (params._meta?.['deepseek-harness-acp/restoreDirectories'] === true) await restoreFolders(cwd, setup, params, signal);
     // Repeat the live check after every wait. Claim and registration must
     // remain synchronous, even if another request arrives during a retry.
     function attach() {
@@ -184,6 +198,31 @@ export function createV2() {
     return params;
   } };
   handle('_session/steering', ({ params }) => active(params.sessionId).steer(params.prompt), extension);
+  handle('session/workspace', ({ params, signal }) => active(params.sessionId).workspace(params.action, signal), extension);
+  handle('session/tool_result', ({ params, signal }) => active(params.sessionId).toolResult(params, signal), extension);
+  for (const method of ['session/search', 'session/searchStream']) {
+    handle(method, async ({ params, signal }) => {
+      const options = searchOptions(params);
+      const cwd = params.sessionId == null ? directory(params.cwd) : active(params.sessionId).cwd;
+      if (params.cwd != null && directory(params.cwd) !== cwd) throw RequestError.invalidParams();
+      const stream = method === 'session/searchStream';
+      const token = params.token;
+      if (stream && (typeof token !== 'string' || !token || token.length > 128)) throw RequestError.invalidParams();
+      await retryIndex(index, signal);
+      const writes = [];
+      try {
+        return await sessionStorage(manifest, { search: { cwd, options, stream } }, { signal,
+          onBatch: items => writes.push(client.notify('_session/search_update', { token, items }).catch(() => false)),
+        });
+      } finally {
+        await Promise.all(writes);
+        connected(signal);
+      }
+    }, { parse(params) {
+      if (typeof params?.cwd !== 'string' && typeof params?.sessionId !== 'string') throw RequestError.invalidParams();
+      return params;
+    } });
+  }
   handle('session/fork', ({ params, signal }) => {
     const session = active(params.sessionId);
     if ((params.cwd != null && params.cwd !== session.cwd) ||

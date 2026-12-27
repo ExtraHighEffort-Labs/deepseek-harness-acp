@@ -1,8 +1,8 @@
 // Runs Harness's installed sdk profile with only the system prompt module added.
 // Harness owns stdin and stdout. IPC carries the calls that the adapter's own
 // worker makes inside this process.
-import { fileURLToPath } from 'node:url';
 import { fromHarness, installation } from '../src/installation.js';
+import { sdkPatchFiles } from '../src/profile.js';
 import { installSystemPrompt } from '../src/v2/system-prompt.js';
 
 const [boot, app] = await Promise.all(
@@ -10,7 +10,7 @@ const [boot, app] = await Promise.all(
 const { ctx, shutdown } = await boot.runProfile({
   profile: 'sdk',
   args: [],
-  patchFiles: ['../src/profile.yml', '../src/v2/profile.yml'].map(path => fileURLToPath(new URL(path, import.meta.url))),
+  patchFiles: sdkPatchFiles(app.getDshRuntimeVersion(), { v2: true }),
   environment: app.loadLayeredEnv('dsh'),
 });
 

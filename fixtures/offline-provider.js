@@ -97,6 +97,24 @@ export async function apply(ctx) {
       }
       const text = messages[index]?.content.map(block => block.text).join('') ?? '';
       const result = messages.slice(index + 1).find(m => m.role === 'tool');
+      if (text.startsWith('probe-read-')) {
+        const context = messages.findLast(m => m.source?.kind === 'runtime-context');
+        const instruction = context?.source.sections?.find(s => s.name === 'acp:required-read')?.text;
+        const retry = instruction?.includes('discarded');
+        const call = !result && instruction?.includes('"sample.txt"') &&
+          (text === 'probe-read-now' || (text === 'probe-read-skip' && retry));
+        if (call) {
+          yield { type: 'tool-call-delta', index: 0, id: 'probe-read-' + index, name: 'read',
+            argumentsDelta: JSON.stringify({ file_path: 'sample.txt' }) };
+        } else {
+          const answer = result ? (instruction ? 'stale requirement' : result.isError ? 'denied' :
+            result.content.map(b => b.text).join('')) : instruction ? 'unverified-guess' : 'no requirement';
+          yield { type: 'text-delta', index: 0, text: answer };
+        }
+        yield { type: 'usage', usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10 } };
+        yield { type: 'finish', reason: { kind: call ? 'tool-calls' : 'stop' } };
+        return;
+      }
       if (text === 'auth-error') throw new LlmError('private-test-detail', 'ACCOUNT_TOKEN_INVALID');
       // What Harness and its plugins may print, as in: stderr "first\nsecond\n".
       if (text.startsWith('stderr ')) process.stderr.write(JSON.parse(text.slice(7)));

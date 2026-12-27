@@ -4,6 +4,8 @@ import { readPage } from './pages.js';
 import { replayPrompts } from './images.js';
 import { permissionState } from './permissions.js';
 import { presentation } from './presentation.js';
+import { installRequiredRead } from './required-read.js';
+import { installRecallTools, savedResult } from './recall.js';
 import { installRoots } from './roots.js';
 import { installSystemPrompt } from './system-prompt.js';
 import { association, installTeamwork, taskSummary, teammateRecord } from './teamwork.js';
@@ -155,8 +157,14 @@ export function addUsage(previous, step) {
   return totals;
 }
 
-export function supplement(scope, events, provider, { appendPluginRecord, pluginRecordOf }, sandbox) {
+export function supplement(scope, events, provider, { appendPluginRecord, pluginRecordOf }, sandbox, recall) {
+  const registered = new WeakSet();
   const meters = new WeakMap();
+  const requireRead = installRequiredRead(scope, (session, usage) => {
+    // The discarded response is logged as an attempt, not an assistant message.
+    meters.set(session, addUsage(meters.get(session), usage));
+    events.notify('acp/read-retry', { sessionId: session.id });
+  });
   scope.on('session/event', (session, { type, data, surfaceOp, seq }) => {
     if (type === 'turn/start') meters.delete(session);
     if (type !== 'assistant/message' || surfaceOp !== 'append') return;
@@ -239,7 +247,7 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
   }
 
   let compact;
-  // Manual summaries bypass the ordinary agent/request-error retry loop.
+  // Manual summaries bypass the ordinary model request retry loop.
   // Recover only within the original summary transaction, while Harness
   // still validates the selected span. Never rerun a committed compaction.
   scope.on('compaction/summary-error', ({ session, error, signal }, next) => {
@@ -255,6 +263,11 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
     const agent = scope.agents.get(sessionId);
     if (!agent) throw new Error('Inactive session');
     switch (action) {
+      case 'toolResult':
+        return savedResult(agent.session, message.options);
+      case 'requiredRead':
+        requireRead(agent, message.file);
+        return {};
       case 'linkDetails':
         appendPluginRecord(agent.session, linkRecord, { messageId: message.messageId, fields: message.fields });
         return {};
@@ -338,6 +351,10 @@ export function supplement(scope, events, provider, { appendPluginRecord, plugin
         if (complete && !await usePrompt(agent, systemPrompt)) return { refused: true };
         settle(agent, config);
         if (!complete) return {};
+        if (!registered.has(agent)) {
+          installRecallTools(agent, recall);
+          registered.add(agent);
+        }
         // A failure from here on retires this process, which also revokes every grant.
         await applyRoots(agent, directories);
         await team.configure(agent, { directories, systemPrompt });

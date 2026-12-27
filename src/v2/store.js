@@ -58,6 +58,7 @@ const schema = 'CREATE TABLE IF NOT EXISTS sessions (' +
   'session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,' +
   'title TEXT, titled INTEGER, directories TEXT);' +
   'CREATE TABLE IF NOT EXISTS deleted (id TEXT PRIMARY KEY);' +
+  'CREATE TABLE IF NOT EXISTS approved_workspaces (cwd TEXT PRIMARY KEY, snapshot TEXT NOT NULL);' +
   'CREATE TRIGGER IF NOT EXISTS deleted_session BEFORE INSERT ON sessions ' +
   'WHEN NEW.id IN (SELECT id FROM deleted) ' +
   "BEGIN SELECT RAISE(ABORT,'Session was deleted'); END;" +
@@ -160,6 +161,24 @@ export class SessionIndex {
   archiveInfo(sessionId) {
     const { started, title } = this.#find(sessionId);
     return { started: !!started, title };
+  }
+
+  searchable(cwd) {
+    return this.#db.prepare('SELECT id,title,started,updated FROM sessions LEFT JOIN details ON id=session ' +
+      'WHERE cwd=? ORDER BY updated DESC,id DESC').all(cwd);
+  }
+
+  approvedRoots(cwd) {
+    const row = this.#db.prepare('SELECT snapshot FROM approved_workspaces WHERE cwd=?').get(cwd);
+    return row && JSON.parse(row.snapshot);
+  }
+
+  saveRoots(cwd, snapshot) {
+    this.#write(() => {
+      if (snapshot) this.#db.prepare('INSERT OR REPLACE INTO approved_workspaces VALUES (?,?)')
+        .run(cwd, JSON.stringify(snapshot));
+      else this.#db.prepare('DELETE FROM approved_workspaces WHERE cwd=?').run(cwd);
+    });
   }
 
   // Import always gets a fresh native ID and local settings. Publish the

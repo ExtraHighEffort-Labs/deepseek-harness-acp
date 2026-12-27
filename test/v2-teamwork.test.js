@@ -3,8 +3,12 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { v2, updates } from '../fixtures/v2-client.js';
+import { installationInfo } from '../src/installation.js';
 
 const timeout = 90_000;
+// Harness removed the workflow script tool in 0.4. Direct spawn and fork
+// are still required on both versions.
+const hasWorkflow = installationInfo().version.startsWith('0.3.');
 const teamwork = options => options.find(o => o.configId === 'teamwork');
 const call = (name, args) => 'call ' + JSON.stringify([name, args]);
 const board = messages => messages.filter(m => m.sessionUpdate === 'plan_update' && m.plan.planId === 'team').at(-1)?.plan;
@@ -38,9 +42,10 @@ test('Agent teamwork is opt-in, provides the real task board and delegation tool
     await toggle(c, 4, true);
     const tools = await toolList(c, 5);
     for (const name of ['subagent', 'subagent_fork', 'send_message', 'wait_agent', 'list_agents', 'interrupt_agent',
-      'workflow', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']) {
+      'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']) {
       assert.ok(tools.includes(name), name + ' missing from ' + tools.join(', '));
     }
+    assert.equal(tools.includes('workflow'), hasWorkflow);
     const created = await c.turn(6, call('team_task_create', {
       subject: 'Check the fixture', description: 'Only the subject should reach plan entries.',
     }));
@@ -79,7 +84,7 @@ test('Agent teamwork is opt-in, provides the real task board and delegation tool
     } finally { await resumed.shutdown(); }
   });
 
-test('a workflow script reaches subagents only with Agent teamwork on, and shows them as child sessions',
+test('workflow scripts require native support and Agent teamwork, and report any child sessions',
   { timeout }, async t => {
     const c = await v2(t);
     const script = call('workflow', { meta: { name: 'fixture', description: 'Check the fixture' },
@@ -90,8 +95,8 @@ test('a workflow script reaches subagents only with Agent teamwork on, and shows
     assert.deepEqual(children(refused), []);
     await toggle(c, 3, true);
     const ran = await c.turn(4, script);
-    assert.equal(ran.messages.findLast(u => u.status).status, 'completed');
-    assert.deepEqual(children(ran), ['idle', 'idle', 'running', 'running']);
+    assert.equal(ran.messages.findLast(u => u.status).status, hasWorkflow ? 'completed' : 'failed');
+    assert.deepEqual(children(ran), hasWorkflow ? ['idle', 'idle', 'running', 'running'] : []);
     await toggle(c, 5, false);
     assert.deepEqual(await toolList(c, 6), []);
   });
@@ -112,17 +117,25 @@ test('a real delegated teammate uses the board and reports back without becoming
     assert.deepEqual(child[0].capabilities, { cancel: {} });
     assert.deepEqual(child[1].capabilities, {});
     const live = updates(turn.frames.filter(f => f.params?.sessionId === id));
-    assert.deepEqual(live.map(u => u.sessionUpdate),
+    const activity = live.filter(u => u.sessionUpdate === 'tool_call_update');
+    assert.deepEqual(activity.map(u => u.status), ['in_progress', 'completed']);
+    assert.equal(activity[0].toolCallId, activity[1].toolCallId);
+    assert.equal(activity[0].name, 'team_task_create');
+    assert.ok(activity.every(u => !u.rawInput && !u.rawOutput && !u.content));
+    assert.ok(live.some(u => u.sessionUpdate === 'notice' && u.title === 'Teammate step 2'));
+    const dialogue = live.filter(u => !['tool_call_update', 'notice'].includes(u.sessionUpdate));
+    assert.deepEqual(dialogue.map(u => u.sessionUpdate),
       ['state_update', 'session_message', 'agent_message', 'state_update']);
-    assert.equal(live[1].senderSessionId, c.sessionId);
-    assert.equal(live[1].recipientSessionId, id);
-    assert.deepEqual(live[1].content, [{ type: 'text', text: 'team-fixture-task' }]);
-    assert.match(live[2].content[0].text, /TEAM-RESULT/);
+    assert.equal(dialogue[1].senderSessionId, c.sessionId);
+    assert.equal(dialogue[1].recipientSessionId, id);
+    assert.deepEqual(dialogue[1].content, [{ type: 'text', text: 'team-fixture-task' }]);
+    assert.match(dialogue[2].content[0].text, /TEAM-RESULT/);
     assert.equal(board(turn.messages)?.entries[0].content, 'Teammate checked sample');
     assert.equal(turn.messages.filter(m => m.sessionUpdate === 'user_message').length, 1);
     assert.match(turn.text, /TEAM-RESULT .*"tools":true,"instructions":true/);
     const replay = await c.resume(5, { replayFrom: { type: 'start' } });
     assert.deepEqual(board(replay.updates), board(turn.messages));
+    assert.ok(replay.updates.some(u => u.toolCallId === activity[0].toolCallId && u.status === 'completed'));
     assert.equal(replay.updates.filter(u => u.sessionUpdate === 'user_message').length, 1);
     assert.equal(replay.updates.filter(u => u.sessionUpdate === 'replay_complete').length, 2);
     c.request(51, 'session/prompt', { sessionId: id, prompt: [{ type: 'text', text: 'no' }] });

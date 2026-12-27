@@ -1,3 +1,4 @@
+import { relative } from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { options } from '../tools.js';
 import { PromptTurn, stop } from '../turn.js';
@@ -17,8 +18,10 @@ export class V2Turn extends PromptTurn {
   #reason;
   #steering = new Map();
   #retries = 0;
+  #compactions = [];
   #requiredRead;
   #readCompleted = false;
+  #readRetried = false;
   // For a cancelled turn, replay must know which tool results were already
   // visible when the client stopped it. The worker stores just this position.
   seen = -1;
@@ -27,6 +30,10 @@ export class V2Turn extends PromptTurn {
     super(id => session.insert(submission, id));
     this.#session = session;
     this.#requiredRead = submission.requiredRead;
+  }
+
+  get requiredFile() {
+    return this.#requiredRead && relative(this.#session.cwd, this.#requiredRead);
   }
 
   queueSteering(id) {
@@ -39,7 +46,15 @@ export class V2Turn extends PromptTurn {
   event(method, params) {
     const { transcript } = this.#session;
     if (method === 'acp/delta') {
+      // Until the read, use the committed assistant/message. A discarded
+      // attempt must never stream a guessed answer into the transcript.
+      if (this.#requiredRead && !this.#readCompleted) return;
       if (!this.signal.aborted) transcript.delta(params.type === 'reasoning-delta' ? 'reasoning' : 'text', params.text);
+      return;
+    }
+    if (method === 'acp/read-retry') {
+      this.#readRetried = true;
+      this.#session.notice('Required read skipped', 'Retrying once to read the requested file before answering.');
       return;
     }
     if (method === 'acp/dispatch') return transcript.dispatch(params.callId);
@@ -68,6 +83,23 @@ export class V2Turn extends PromptTurn {
       case 'llm/retry-started':
         this.#retries++;
         break;
+      case 'compaction/start':
+        if (data.turn != null) this.#session.notice('Compacting context', 'Harness is summarizing earlier steps.', 'info');
+        break;
+      case 'compaction/summary':
+        this.#compactions.push({ items: data.shadowedSeqs.length, omitted: data.omittedSeqs?.length ?? 0,
+          shortened: !!data.toolResultLimits, outcome: 'summarized' });
+        break;
+      case 'compaction/end': {
+        if (data.turn == null) break;
+        let item = this.#compactions.at(-1);
+        if (item?.outcome !== 'summarized') this.#compactions.push(item = {});
+        item.outcome = data.error == null ? 'compacted' : 'failed';
+        this.#session.notice(item.outcome === 'failed' ? 'Automatic compaction failed' : 'Context compacted',
+          item.outcome === 'failed' ? 'Check the context meter before continuing.' :
+              'Use /result to retrieve original tool output from this session.', data.error == null ? 'info' : 'warning');
+        break;
+      }
       case 'tool/result': {
         const call = transcript.event(params.event, this.signal.aborted);
         if (this.#requiredRead) {
@@ -203,7 +235,9 @@ export class V2Turn extends PromptTurn {
       }
     }
     if (this.#requiredRead) meta['deepseek-harness-acp/readCompleted'] = this.#readCompleted;
+    if (this.#readRetried) meta['deepseek-harness-acp/readRetried'] = true;
     if (this.#retries) meta['deepseek-harness-acp/retries'] = this.#retries;
+    if (this.#compactions.length) meta['deepseek-harness-acp/compactions'] = this.#compactions;
     const code = this.#reason?.error?.code;
     if (['TRANSPORT', 'TIMEOUT', 'STREAM_CLOSED'].includes(code)) meta['deepseek-harness-acp/transport'] = code;
     return Object.keys(meta).length ? { ...status, _meta: meta } : status;

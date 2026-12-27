@@ -3,13 +3,14 @@ import { createRequire } from 'node:module';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// The Harness build to install, and the oldest one that still works. This adapter
-// release was tested with both.
-export const DSH_VERSION = '0.3.0-rc.4';
+// The recommended installation and the oldest supported build are the CI pins.
+export const DSH_VERSION = '0.4.0-rc.1';
 export const DSH_MIN_VERSION = '0.3.0-rc.2';
-// Accept the oldest build and later 0.3 builds, including prereleases and patches.
-// 0.4.0-0 sits below every 0.4.0 prerelease, so nothing from 0.4.0 qualifies.
-export const DSH_VERSION_RANGE = `>=${DSH_MIN_VERSION} <0.4.0-0`;
+const testedVersions = [DSH_MIN_VERSION, '0.3.0-rc.4', DSH_VERSION];
+// Preserve the 0.3 line. Only admit the verified 0.4 candidate, since even
+// prereleases can change the private SDK interfaces used by the worker.
+const endOf03 = '0.4.0-0';
+export const DSH_VERSION_RANGE = `>=${DSH_MIN_VERSION} <${endOf03} || ${DSH_VERSION}`;
 
 // Every internal Harness package the adapter loads via fromHarness/createRequire.
 // Keep this list in sync with src/ so an incomplete or changed install fails early.
@@ -19,6 +20,7 @@ export const HARNESS_CONTRACT = [
   'dsh-sdk-protocol',
   'dsh-session-store',
   'dsh-session',
+  'dsh-tools',
   'dsh-sandbox-policy',
   'dsh-home-paths',
   'dsh-session-title',
@@ -82,7 +84,8 @@ export function compareVersions(a, b) {
 
 export function versionInRange(version) {
   if (!parseVersion(version)) return false;
-  return compareVersions(version, DSH_MIN_VERSION) >= 0 && compareVersions(version, '0.4.0-0') < 0;
+  return compareVersions(version, DSH_VERSION) === 0 ||
+    (compareVersions(version, DSH_MIN_VERSION) >= 0 && compareVersions(version, endOf03) < 0);
 }
 
 // Resolve from the npm installation, never from the repository being worked on.
@@ -149,13 +152,13 @@ export function findInstallation(roots, env = process.env) {
       rejected.push({ root: installedRoot, version, reason: `missing ${missing}` });
       continue;
     }
-    return { manifest, root: installedRoot, version, tested: [DSH_VERSION, DSH_MIN_VERSION].includes(version) };
+    return { manifest, root: installedRoot, version, tested: testedVersions.includes(version) };
   }
   if (rejected.length) {
     const found = rejected.map(({ version, reason }) =>
       version ? `@deepseek-ai/dsh ${version} (${reason})` : `@deepseek-ai/dsh (${reason})`).join('; ');
     throw new InstallationError(
-      `Incompatible dsh version: found ${found}; this adapter supports ${DSH_MIN_VERSION} up to 0.3.x. ` +
+      `Incompatible dsh version: found ${found}; this adapter supports ${DSH_VERSION_RANGE}. ` +
       `Install @deepseek-ai/dsh@${DSH_VERSION}, or set DSH_ACP_ALLOW_UNTESTED_DSH=1 to try it.`,
       rejected,
     );

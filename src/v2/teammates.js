@@ -1,4 +1,13 @@
 import { fullyQualified } from '../input.js';
+import { recentTools } from './teamwork.js';
+
+const progress = step => ({ sessionUpdate: 'notice', severity: 'info', title: 'Teammate step ' + step });
+const activity = tool => ({ sessionUpdate: 'tool_call_update', ...tool, title: tool.name, kind: 'other' });
+function summary(child) {
+  const updates = [...child.tools.values()].map(activity);
+  if (child.step) updates.unshift(progress(child.step));
+  return updates.map(update => ({ sessionId: child.id, update }));
+}
 
 function outcome(stop) {
   const stopReason = new Map([
@@ -36,7 +45,7 @@ export class Teammates {
     if (parent !== this.#root && !this.has(parent)) return;
     const previous = this.#children.get(id);
     if (previous && previous.parent !== parent) return;
-    const child = { id, parent, name, cwd };
+    const child = { id, parent, name, cwd, tools: new Map() };
     this.#children.set(id, child);
     return child;
   }
@@ -44,6 +53,11 @@ export class Teammates {
   #notify(sessionId, update) { this.#emit({ sessionId, update }); }
 
   #settle(child, state) {
+    for (const tool of child.tools.values()) {
+      if (tool.status !== 'in_progress') continue;
+      tool.status = state.stopReason === 'cancelled' ? 'cancelled' : 'failed';
+      this.#notify(child.id, activity(tool));
+    }
     child.state = state;
     child.runId = undefined;
     this.#notify(child.id, { sessionUpdate: 'state_update', ...state });
@@ -51,7 +65,23 @@ export class Teammates {
   }
 
   event(data) {
-    const { id, runId, assignment, messageId, answer, stop } = data;
+    const { id, runId, assignment, messageId, answer, stop, step, tool } = data;
+    if (!stop && (step || tool)) {
+      const child = this.#children.get(id);
+      if (!child || child.runId !== runId) return;
+      if (step) {
+        child.step = step;
+        this.#notify(id, progress(step));
+      } else {
+        child.tools.set(tool.toolCallId, tool);
+        if (child.tools.size > recentTools) {
+          const done = child.tools.values().find(t => t.status !== 'in_progress');
+          if (done) child.tools.delete(done.toolCallId);
+        }
+        this.#notify(id, activity(tool));
+      }
+      return;
+    }
     if (!assignment && !stop) {
       const child = this.#register(data);
       if (!child) return;
@@ -85,7 +115,11 @@ export class Teammates {
     for (const { type, data } of events) {
       if (type !== 'acp/teammate') continue;
       const child = this.#register(data);
-      if (child && data.stop) child.historical = outcome(data.stop);
+      if (child && data.stop) {
+        child.historical = outcome(data.stop);
+        child.step = data.step;
+        for (const tool of data.tools ?? []) child.tools.set(tool.toolCallId, tool);
+      }
     }
   }
 
@@ -96,11 +130,12 @@ export class Teammates {
     const children = [...this.#children.values()];
     const history = replay ? [
       ...children.map(c => announcement(c, c.state ?? c.historical)),
+      ...children.flatMap(summary),
       ...children.toReversed().map(c => ({ sessionId: c.id, update: { sessionUpdate: 'replay_complete' } })),
     ] : [];
     const current = children.flatMap(c => {
       if (!c.state && replay) return [];
-      return [announcement(c, c.state, true),
+      return [announcement(c, c.state, true), ...(!replay && c.runId ? summary(c) : []),
         ...(c.state ? [{ sessionId: c.id, update: { sessionUpdate: 'state_update', ...c.state } }] : [])];
     });
     return { history, current };

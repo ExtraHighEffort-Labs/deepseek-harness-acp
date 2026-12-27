@@ -11,10 +11,14 @@ export const commands = [
   { type: 'command', name: 'skills', description: 'List user-invocable Harness skills' },
   { type: 'command', name: 'compact', description: 'Compact session history (may use model tokens)' },
   { type: 'command', name: 'plan', description: 'Enter plan mode or use /plan default to leave' },
+  { type: 'command', name: 'search', description: 'Find text in conversations in this workspace' },
+  { type: 'command', name: 'result', description: 'List saved tool results or read one by sequence and optional offset' },
+  { type: 'command', name: 'workspace', description: 'Inspect, save, restore or clear extra workspace folders' },
 ];
 
 export const defaults = Object.freeze({
   model: MODEL, mode: 'default', thought_level: 'high', permissions: 'default', teamwork: false,
+  auto_compact: 'off', history_search: false,
 });
 
 const fields = [
@@ -22,6 +26,8 @@ const fields = [
   ['mode', 'Mode', [['default', 'Default'], ['plan', 'Plan']]],
   ['thought_level', 'Reasoning', [['off', 'Off'], ['low', 'Low'], ['high', 'High'], ['max', 'Max']]],
   ['permissions', 'Harness permissions', permissionChoices],
+  ['auto_compact', 'Auto-compact context', [['off', 'Off'], ...['1', '50', '70', '85', '90'].map(value =>
+    [value, value + '% of context (uses model tokens)'])]],
 ];
 
 export function configOptions(config, available, models = []) {
@@ -37,7 +43,7 @@ export function configOptions(config, available, models = []) {
       if (!available.length) return [];
       choices = choices.filter(([id]) => id === 'default' || available.includes(id));
     }
-    return [{ configId, category: permissions ? '_permissions' : configId, name,
+    return [{ configId, category: permissions ? '_permissions' : configId === 'auto_compact' ? '_context' : configId, name,
       type: 'select', currentValue: config[configId] ?? defaults[configId],
       options: choices.map(([value, name, description]) => ({ value, name, ...(description && { description }) })),
     }];
@@ -46,12 +52,16 @@ export function configOptions(config, available, models = []) {
     configId: 'teamwork', category: '_teamwork', name: 'Agent teamwork', type: 'boolean',
     description: 'Let Harness agents share a task board and work in this checkout. This can use more tokens.',
     currentValue: config.teamwork === true,
+  }, {
+    configId: 'history_search', category: '_history', name: 'Search previous conversations', type: 'boolean',
+    description: 'Allow the lead agent to search earlier ACP conversations in this workspace.',
+    currentValue: config.history_search === true,
   }];
 }
 
 export function select(config, { type, configId, value }, models = []) {
-  if (configId === 'teamwork' && type === 'boolean' && typeof value === 'boolean') {
-    return { ...config, teamwork: value };
+  if (['teamwork', 'history_search'].includes(configId) && type === 'boolean' && typeof value === 'boolean') {
+    return { ...config, [configId]: value };
   }
   const field = fields.find(([id]) => id === configId);
   const discovered = configId === 'model' && models.includes(value);

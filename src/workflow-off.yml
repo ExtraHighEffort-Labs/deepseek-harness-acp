@@ -1,0 +1,3 @@
+# Harness 0.3 scripts can start subagents even without the delegation tools.
+- id: tool-workflow
+  disabled: true

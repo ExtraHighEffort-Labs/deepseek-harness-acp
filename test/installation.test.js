@@ -5,9 +5,10 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { root } from '../fixtures/client.js';
 import {
-  DSH_MIN_VERSION, DSH_VERSION, HARNESS_CONTRACT, InstallationError, compareVersions, findInstallation,
-  installation, installationInfo, versionInRange,
+  DSH_MIN_VERSION, DSH_VERSION, DSH_VERSION_RANGE, HARNESS_CONTRACT, InstallationError, compareVersions, findInstallation,
+  fromHarness, installation, installationInfo, versionInRange,
 } from '../src/installation.js';
+import { sdkPatchFiles } from '../src/profile.js';
 
 // Make a throwaway package folder under the shared test scratch root.
 async function fakePackage(t, version, { contracts = true, name = '@deepseek-ai/dsh' } = {}) {
@@ -63,15 +64,41 @@ test('semver order follows §11', () => {
   assert.equal(compareVersions('0.3.0-alpha', '0.3.0-alpha'), 0);
 });
 
-test('the supported range is the tested 0.3 line up to 0.4.0-0', () => {
-  for (const version of [DSH_MIN_VERSION, DSH_VERSION, '0.3.0-rc.10', '0.3.0', '0.3.1', '0.3.99']) {
+test('the supported range adds rc.1 without admitting earlier alphas or unverified 0.4 builds', () => {
+  assert.equal(DSH_VERSION, '0.4.0-rc.1');
+  assert.equal(DSH_VERSION_RANGE, '>=0.3.0-rc.2 <0.4.0-0 || 0.4.0-rc.1');
+  for (const version of [
+    DSH_MIN_VERSION, DSH_VERSION, '0.4.0-rc.1+build.2', '0.3.0-rc.5', '0.3.0-rc.10', '0.3.0', '0.3.1', '0.3.99',
+  ]) {
     assert.equal(versionInRange(version), true, version);
   }
   for (const version of [
     '0.3.0-rc.1', '0.3.0-beta.1', '0.2.9', '0.4.0-0', '0.4.0-alpha.1',
-    '0.4.0', '0.4.1', '1.0.0', 'not-a-version',
+    '0.4.0-alpha.3', '0.4.0-rc.0', '0.4.0-rc.2', '0.4.0', '0.4.1', '1.0.0', 'not-a-version',
   ]) {
     assert.equal(versionInRange(version), false, version);
+  }
+});
+
+test('SDK overlays target installed plugins and keep extra directories under ACP control', async () => {
+  const { manifest, version } = installationInfo();
+  const app = await fromHarness(manifest, 'dsh-app-boot');
+  const { PROFILE_TEMPLATES } = await fromHarness(manifest, 'dsh-official-bundles');
+  assert.equal(app.getDshRuntimeVersion(), version);
+  const stock = PROFILE_TEMPLATES.sdk.bundles.flatMap(name => {
+    const dir = app.resolveBundleDir('dsh', name, manifest, app.resolveProfileDir('sdk'));
+    return app.bundlePatchPaths(dir, app.readProfileManifest('dsh', dir).dsh.bundle);
+  });
+  for (const options of [{}, { v2: true }, { v2: true, questions: true, teamwork: true }]) {
+    const paths = [...stock, ...sdkPatchFiles(version, options)];
+    const warnings = [];
+    const rows = app.composeEntries(paths.map(path => app.loadOverlayPatches('dsh', path)), warning => warnings.push(warning));
+    assert.deepEqual(warnings, []);
+    const entry = id => rows.find(row => row.id === id);
+    assert.equal(entry('tool-subagent').disabled, !options.teamwork);
+    if (version.startsWith('0.3.')) assert.equal(entry('tool-workflow').disabled, !options.teamwork);
+    else assert.equal(entry('session-environment').disabled, true);
+    if (options.v2) assert.equal(entry('compaction-basic').config.auto, false);
   }
 });
 
@@ -136,9 +163,11 @@ test('installationInfo reports the selected build and whether it is a tested one
   assert.equal(installation(), exact.manifest);
 
   // An upgrade of the adapter must not refuse a Harness that still works.
-  process.env.DSH_ACP_ROOT = await fakePackage(t, DSH_MIN_VERSION);
-  assert.equal(installationInfo().version, DSH_MIN_VERSION);
-  assert.equal(installationInfo().tested, true);
+  for (const version of [DSH_MIN_VERSION, '0.3.0-rc.4']) {
+    process.env.DSH_ACP_ROOT = await fakePackage(t, version);
+    assert.equal(installationInfo().version, version);
+    assert.equal(installationInfo().tested, true);
+  }
 
   const patch = await fakePackage(t, '0.3.1');
   process.env.DSH_ACP_ROOT = patch;
@@ -175,7 +204,7 @@ test('incompatible installation messages are client-safe and name what was found
   assert.throws(installation, error => {
     assert.ok(error instanceof InstallationError);
     assert.match(error.message, /^Incompatible dsh version: found @deepseek-ai\/dsh 0\.4\.1/);
-    assert.match(error.message, /this adapter supports 0\.3\.0-rc\.2 up to 0\.3\.x/);
+    assert.ok(error.message.includes('this adapter supports ' + DSH_VERSION_RANGE), error.message);
     assert.ok(error.message.includes('Install @deepseek-ai/dsh@' + DSH_VERSION), error.message);
     assert.match(error.message, /DSH_ACP_ALLOW_UNTESTED_DSH=1/);
     assert.ok(!error.message.includes(dir));

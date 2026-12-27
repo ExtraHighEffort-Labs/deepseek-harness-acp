@@ -3,8 +3,8 @@
 // with a provider and environment that the test makes up. It reports what the
 // running web plugins hold, and whether Harness would offer web_search and
 // web_fetch on a route. For that Harness only checks that a credential exists.
-import { fileURLToPath } from 'node:url';
 import { fromHarness, installation } from '../src/installation.js';
+import { sdkPatchFiles } from '../src/profile.js';
 import { guardWebBilling } from '../src/v2/auth/web-billing.js';
 
 const [boot, app] = await Promise.all(
@@ -12,7 +12,7 @@ const [boot, app] = await Promise.all(
 const { ctx, shutdown } = await boot.runProfile({
   profile: 'sdk',
   args: [],
-  patchFiles: ['../src/profile.yml', '../src/v2/profile.yml'].map(path => fileURLToPath(new URL(path, import.meta.url))),
+  patchFiles: sdkPatchFiles(app.getDshRuntimeVersion(), { v2: true }),
   environment: app.loadLayeredEnv('dsh'),
 });
 // The test asks with 'close'. A lost channel means that the test is gone.

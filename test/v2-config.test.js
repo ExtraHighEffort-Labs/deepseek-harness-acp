@@ -102,7 +102,7 @@ test('v2 selects real model and effort options, presents native plan review and 
   const c = await v2(t);
   assert.deepEqual(c.options.map(o => [o.configId, o.currentValue]),
     [['model', 'deepseek-flash'], ['mode', 'default'], ['thought_level', 'high'], ['permissions', 'default'],
-      ['teamwork', false]]);
+      ['auto_compact', 'off'], ['teamwork', false], ['history_search', false]]);
   await c.configure(2, 'model', 'deepseek-v4-pro');
   await c.configure(3, 'thought_level', 'max');
   assert.equal((await c.turn(4, 'config')).text, 'Answer deepseek-v4-pro/max');

@@ -7,7 +7,7 @@ For setup questions, start with the [quick start](README.md#quick-start) and [di
 Use [a supported Node.js version](docs/setup.md#compatibility) and npm. Clone your fork if you plan to submit changes.
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.3.0-rc.4
+npm install -g @deepseek-ai/dsh@0.4.0-rc.1
 git clone https://github.com/ExtraHighEffort-Labs/deepseek-harness-acp.git
 cd deepseek-harness-acp
 npm ci

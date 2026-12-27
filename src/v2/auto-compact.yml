@@ -1,0 +1,8 @@
+# This overlay is only selected for an explicit, validated ACP setting.
+# The threshold belongs to this SDK worker, never to the user's saved profile.
+- id: compaction-basic
+  disabled: false
+  config:
+    auto: true
+    thresholdRatio: !!js "Number(process.argv.find(a => a.startsWith('auto-compact=')).split('=')[1]) / 100"
+    retainTokens: 0

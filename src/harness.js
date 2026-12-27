@@ -51,7 +51,9 @@ export class Harness {
     const { JsonRpcLineTransport } = await fromHarness(manifest, 'dsh-sdk-protocol');
     if (this.#closing) throw new Error('Closed during startup');
     const args = config ? [manifest, 'v2', ...(questions ? ['questions'] : []),
-      ...(config.teamwork === true ? ['teamwork'] : [])] : [manifest];
+      ...(config.teamwork === true ? ['teamwork'] : []),
+      ...(config.history_search === true ? ['history-search'] : []),
+      ...(config.auto_compact && config.auto_compact !== 'off' ? ['auto-compact=' + config.auto_compact] : [])] : [manifest];
     const watchStderr = log.enabled;
     const unchanged = credentialGuard(manifest);
     const child = this.#child = fork(new URL('./worker.js', import.meta.url), args, {
@@ -231,6 +233,7 @@ export class Harness {
 
   history(count) { return this.#control('history', { count }); }
   historyPage(page) { return this.#control('history', { page }); }
+  toolResult(options) { return this.#control('toolResult', { options }); }
   linkDetails(messageId, fields) { return this.#control('linkDetails', { messageId, fields }); }
   overview(pending) { return this.#control('overview', { pending }); }
   permissions(selection) { return this.#control('permissions', { selection }); }
@@ -303,10 +306,15 @@ export class Harness {
         });
       }
     };
+    const requiredFile = turn.requiredFile;
     turn.signal.addEventListener('abort', cancel, { once: true });
     try {
       if (beforeSubmit) {
         await beforeSubmit();
+        if (turn.signal.aborted) return;
+      }
+      if (requiredFile) {
+        await this.#control('requiredRead', { file: requiredFile });
         if (turn.signal.aborted) return;
       }
       // Another app can sign in or out while a turn waits for approval or
@@ -333,6 +341,10 @@ export class Harness {
       turn.signal.removeEventListener('abort', cancel);
       this.#submitted = false;
       this.#active = undefined;
+      // A cancelled or rejected submission may never start a native step.
+      if (requiredFile && !turn.inserted && this.usable) {
+        await this.#control('requiredRead').catch(() => this.close());
+      }
     }
   }
 

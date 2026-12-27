@@ -2,7 +2,7 @@
 
 # Architecture & ACP Protocol Reference
 
-Technical overview of **DeepSeek Harness ACP** (`v0.0.104`), its ACP v2/v1 protocol surface, internal modules, and offline verification suite.
+Technical overview of **DeepSeek Harness ACP** (`v0.0.105`), its ACP v2/v1 protocol surface, internal modules, and offline verification suite.
 
 ## Contents
 
@@ -22,7 +22,9 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 | **Prompts** | Acknowledges insertion with `messageId`; streams text & reasoning; reports `running`, `requires_action`, `idle` + stop reason; queues overlapping prompts in order | Streams text & reasoning; returns stop reason at completion; rejects concurrent prompts |
 | **Tools** | `tool_call_update` creates/updates cards with terminal references; content chunks carry output and diffs | `tool_call` followed by status and text updates |
 | **Permissions** | Native permission presets, tool approvals, one-turn full-access confirmation, separate plan review | Native approval with v1 tool card |
-| **Teamwork** | Boolean `teamwork` option, shared task board, ACP child sessions, individual & whole-team cancellation | Disabled |
+| **Teamwork** | Boolean `teamwork` option, shared task board, child step and tool updates, individual and whole-team cancellation | Disabled |
+| **History** | [Session search and tool-result recovery](guide.md#search-and-recover-work), manual and optional automatic compaction | Unavailable |
+| **Workspace** | [Extra directories](guide.md#extra-workspace-folders) with optional save and restore | Primary directory only |
 | **Questions** | Native `ask_user_question` via `elicitation/create` for clients supporting forms | Disabled |
 | **Account** | `auth/status`, `auth/status_update`, opt-in browser sign-in/sign-out (`DSH_ACP_ACCOUNT_AUTH=1`) | Account-only billing guard |
 | **Session Lifecycle** | `session/list`, `session/resume` + history replay, `session/set_title`, `session/delete`, prompt retries, cancel, ordered close | New, prompt, cancel, close |
@@ -44,7 +46,7 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 - [`src/cli.js`](../src/cli.js) — Entry point. When invoked with no arguments, connects newline-delimited JSON-RPC over stdio (64 MiB wire frame ceiling so oversized prompts receive structured `-32602` errors instead of dropping the connection). When invoked with CLI flags (`--print-config`, `--version`, `--help`), delegates to [`src/cli-info.js`](../src/cli-info.js); `--doctor` runs the read-only health checks in [`src/doctor.js`](../src/doctor.js).
 - [`src/log.js`](../src/log.js) — Opt-in JSON Lines diagnostics log (`DSH_ACP_LOG`). Off by default, never writes to stdout, redacts credential-like strings and fields, rotates at 5 MiB. Workers inherit it and also pipe their stderr there, so generic client errors keep a private, local explanation.
 - [`src/agent.js`](../src/agent.js) — Uses `@agentclientprotocol/sdk`'s `agentProtocolRouter` to route v2 clients to [`src/v2/agent.js`](../src/v2/agent.js) and v1 clients to the built-in v1 handler.
-- [`src/installation.js`](../src/installation.js) — Resolves the globally installed `@deepseek-ai/dsh` (or `DSH_ACP_ROOT`), accepts `0.3.0-rc.2` through `0.3.x` (or any build with `DSH_ACP_ALLOW_UNTESTED_DSH=1`), verifies that the adapter's internal Harness packages resolve from that install, and reports specific client-safe errors when no candidate qualifies.
+- [`src/installation.js`](../src/installation.js) — Resolves the globally installed `@deepseek-ai/dsh` (or `DSH_ACP_ROOT`) and accepts [supported Harness versions](setup.md#compatibility). It verifies all required internal packages even with `DSH_ACP_ALLOW_UNTESTED_DSH=1` and reports client-safe errors when no candidate qualifies.
 
 ### Workers, Events & Replay
 
@@ -55,13 +57,19 @@ The adapter registers all 14 v2 requests and the `session/cancel` notification d
 
 ### Storage, Locks & Concurrency
 
+The [recall module](../src/v2/recall.js) restricts search candidates to ACP sessions with the same primary directory. It uses the native Harness search service when enabled and pages through original events on older installations. The opt-in model tool excludes its own session. Tool recovery pairs an original result event with its source call by sequence number, so repeated provider call IDs are safe to replay.
+
+The [workspace module](../src/v2/workspace.js) saves explicit directory approvals separately from session setup. Each entry holds the canonical path, directory identity and native environment reference when available. The SDK overlay disables ambient environment grants. ACP checks a saved set against the native registry before restoring it. Separate storage processes handle registry and client search operations so the stdio reader stays responsive.
+
+Each lead runs with its selected compaction policy. The worker sends step counts and per-tool status to the corresponding child session. A bounded summary on the lead log supports replay without copying arguments or tool output from a child.
+
 [Session resources](../src/v2/resources.js) account for waiting prompts across the connection and evict the least recently used eligible worker first. A suspended session retains its index claim, saved settings and live client setup. Reopening uses the normal permission and billing checks. The [setup guide](setup.md) lists all four limits.
 
 Brief SQLite write conflicts use bounded asynchronous retries. Only the database operation repeats. The adapter checks the selected billing route after any wait for a prompt reservation and before sending the prompt. An external credential change invalidates the worker even if no other ACP session has used the account.
 
 Reconnecting without `replayFrom` transfers current state, the most recent recorded stop reason, teammate associations and matching recovery IDs. The worker scans the log in batches of 128 events, records the history boundary and defers attachment reads until a replay request. Later replay combines that prefix with the live updates since reconnection.
 
-Two optional ACP v2 extensions use `_meta`. Clients that omit them retain the existing responses.
+The following ACP v2 extensions use `_meta`. Clients that omit them retain the existing responses.
 
 - For an idle session, send `session/resume` with `replayFrom: {"type":"start"}` and `"_meta":{"deepseek-harness-acp/history":{"limit":20}}`. The newest page arrives in chronological order, followed by `replay_complete` and current state. The result echoes the history key with `count` and, when older turns exist, `nextCursor`. Pass that value as `cursor` inside the same options object. Prepend older pages. Cursors are scoped to the session and remain stable across appends. Each request accepts 1–100 user turns and replaces the client setup like any other resume.
 - Send `session/list` with `"_meta":{"deepseek-harness-acp/stats":true}`. The result returns aggregate counts under the same key for sessions, workers, idle workers, queued prompts, concurrent and waiting starts, the startup limit, last successful startup time in milliseconds, SQLite busy retries and byte usage. `adapterRssBytes` measures the adapter process. `cachedBytes`, `queuedBytes` and `budgetBytes` describe the [payload allowance](setup.md#environment-variables).
@@ -82,7 +90,7 @@ For a keyed prompt, the adapter reserves the hashed key before dispatch and reco
 - [`src/v2/content.js`](../src/v2/content.js), [`src/v2/images.js`](../src/v2/images.js), [`src/v2/audio.js`](../src/v2/audio.js) — Validate attachments as a whole before queuing. Harness stores images natively (replay loads up to 64 MiB newest-first, showing `[Image unavailable]` for older ones); audio clips replay as transcripts. Leading `/word` tokens inside embedded files or transcripts never trigger Harness skills.
 - **Client MCP:** Headers and env vars are passed to the private worker over IPC and kept out of the SQLite index, command lines, errors, and replay. A server name that Harness doesn't accept (anything but 1–32 letters, digits, `_` and `-`) is replaced by a similar one that stays the same on resume. Stdio servers require absolute executable paths; SSE is unsupported, and a `${credential:…}` template is refused in every setting of a server, because Harness would fill in a saved credential.
 - [`src/v2/auth.js`](../src/v2/auth.js) & [`src/v2/auth/web-billing.js`](../src/v2/auth/web-billing.js) — Run account checks and optional browser sign-in in an isolated Harness helper process that returns no secrets, enforce the account-only billing latch, and pin automatic web search/fetch billing to the signed-in account.
-- **Per-launch overlays:** Disable Harness scheduling and goals, and deliver background results quietly, so that no turn runs outside an ACP prompt ([`src/profile.yml`](../src/profile.yml)). They also keep delegation disabled unless **Agent teamwork** ([`src/v2/teamwork.js`](../src/v2/teamwork.js)) is enabled for the session. Raw provider diagnostics are stripped from ACP RPC errors.
+- **Per-launch overlays:** [Profile selection](../src/profile.js) applies the [common settings](../src/profile.yml) that disable scheduling and goals and deliver background results quietly. Delegation requires [Agent teamwork](../src/v2/teamwork.js), including the legacy workflow tool on 0.3. On 0.4, ACP controls extra writable folders through `additionalDirectories`. Raw provider diagnostics are stripped from ACP RPC errors.
 
 ---
 
